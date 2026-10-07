@@ -29,7 +29,7 @@ end
 --- A command from bin/: on PATH if installed, else next to this plugin.
 local function bin(name)
   local found = vim.fn.exepath(name)
-  if found ~= "" then return found end
+  if found ~= "" then return vim.fn.simplify(found) end
   local here = debug.getinfo(1, "S").source:sub(2)
   return vim.fs.normalize(vim.fs.dirname(here) .. "/../../bin/" .. name)
 end
