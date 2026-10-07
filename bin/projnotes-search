@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# System-wide notes search: a floating nvim running the projnotes picker over
+# every indexed note (notes-index). Reuses the projnotes nvim window (shared
+# with `projnotes-capture open`) if running.
+#   projnotes-search            search everything
+#   projnotes-search '+guide '  start with a query (Super+Alt+H: guides)
+SOCK="${XDG_RUNTIME_DIR:-/tmp}/projnotes-nvim.sock"
+APP_ID="org.phuniverse.projnotes"
+QUERY="${1:-}"
+QUERY="${QUERY//\\/\\\\}"; QUERY="${QUERY//\"/\\\"}"   # as a Lua string literal
+
+if [[ -S $SOCK ]] && nvim --server "$SOCK" --remote-expr '1' >/dev/null 2>&1; then
+  nvim --server "$SOCK" --remote-send "<C-\\><C-n>:lua require(\"projnotes\").search({ query = \"$QUERY\" })<CR>"
+  hyprctl dispatch "hl.dsp.focus({ window = \"class:$APP_ID\" })" >/dev/null
+  exit 0
+fi
+rm -f "$SOCK"
+exec setsid uwsm-app -- xdg-terminal-exec --app-id="$APP_ID" -e \
+  nvim --listen "$SOCK" +"lua vim.schedule(function() require(\"projnotes\").search({ query = \"$QUERY\", quit_on_cancel = true }) end)"

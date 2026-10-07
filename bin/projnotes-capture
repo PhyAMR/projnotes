@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""projnotes capture: the PDF-viewer/shell side of the project notes system.
+
+A project is any folder with a `.projnotes` marker. Its PDFs live under the
+sources dir (`sources = "…"` in .projnotes; default `sources/`, `.` for an
+adopted folder) and `<sources>/X.pdf` has its notes at `notes/sources/X.norg`.
+
+A PDF outside every project gets a *reading note* in ~/notes/reading/, indexed
+in ~/notes/reading/index.norg. `project adopt` later moves those notes into
+the project that the PDF turns out to belong to.
+
+The path is the identity; papis only supplies metadata (title, authors, year).
+
+  projnotes-capture quote <pdf> <page> <text>   append a quote to the PDF's note
+  projnotes-capture open  <pdf>                 open the PDF's note in nvim
+  projnotes-capture note  <pdf>                 print the note path (creating it)
+  projnotes-capture sync  <path>                rebuild the project (or reading) index
+  projnotes-capture list  <project-root>        PDFs + note paths as JSON lines
+  projnotes-capture adopt-notes <project-root>  move reading notes into the project
+  projnotes-capture inbox [--selection]        new ~/notes/inbox note in the floating nvim
+  projnotes-capture open-active                open the note of the PDF in the focused
+                                                bookokrat window (title "bookokrat:<pdf>")
+                                                (--selection: prefill with selected text + source)
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+# ------------------------------------------------------------------ config
+def load_config() -> dict[str, str]:
+    """~/.config/projnotes/config: `key = value` lines, `#` comments; ~ and $VARS expand."""
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    cfg: dict[str, str] = {}
+    try:
+        for line in (base / "projnotes" / "config").read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                cfg[key.strip()] = os.path.expandvars(value.strip().strip("\"'"))
+    except OSError:
+        pass
+    return cfg
+
+CONFIG = load_config()
+
+def cfg_path(key: str, default: str) -> Path:
+    return Path(os.path.expanduser(CONFIG.get(key) or default))
+
+def cfg_paths(key: str, default: str) -> list[Path]:
+    """A `:`-separated list of folders."""
+    return [Path(os.path.expanduser(p)) for p in (CONFIG.get(key) or default).split(":") if p]
+
+HOME          = Path.home()
+SCRIPTS       = Path(__file__).resolve().parent
+TEMPLATE      = SCRIPTS.parent / "templates" / "source.norg.tmpl"
+NOTES         = cfg_path("notes", "~/notes")
+READING       = NOTES / "reading"                   # notes for PDFs outside projects
+INBOX         = NOTES / "inbox"                     # fleeting captures (Super+N)
+PAPIS_LIBRARY = CONFIG.get("papis_library", "")     # empty: papis' default library
+AUTHOR        = CONFIG.get("author") or os.environ.get("USER", "me")
+MARKER        = ".projnotes"
+SKIP_DIRS     = {"notes", "output", "node_modules", "__pycache__"}
+LOG_FILE      = Path.home() / ".local" / "state" / "projnotes" / "projnotes.log"
+NVIM_SOCKET   = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "projnotes-nvim.sock"
+NVIM_APP_ID   = "org.phuniverse.projnotes"
+
+# Notes store human (1-based) pages. The default offset suits 0-based callers
+# (sioyek's %{page_number}); bookokrat passes 1-based pages with OFFSET=0.
+PAGE_OFFSET   = int(os.environ.get("PROJNOTES_PAGE_OFFSET", "1"))
+
+
+# ------------------------------------------------------------------ util
+def log(msg: str) -> None:
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ts = dt.datetime.now().isoformat(timespec="seconds")
+    with LOG_FILE.open("a") as f:
+        f.write(f"[{ts}] {msg}\n")
+
+def notify(msg: str, urgency: str = "normal") -> None:
+    if shutil.which("notify-send"):
+        subprocess.run(["notify-send", "-u", urgency, "-a", "projnotes",
+                        "projnotes", msg], check=False)
+
+def tilde(path: Path) -> str:
+    s = str(path)
+    return "~" + s[len(str(HOME)):] if s.startswith(str(HOME) + "/") else s
+
+def find_root(path: Path) -> Path | None:
+    for parent in [path, *path.parents]:
+        if (parent / MARKER).is_file():
+            return parent
+    return None
+
+def sources_dir(root: Path) -> Path:
+    try:
+        conf = tomllib.loads((root / MARKER).read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        conf = {}
+    return (root / conf.get("sources", "sources")).resolve()
+
+def iter_pdfs(root: Path) -> list[Path]:
+    """PDFs that belong to this project: under its sources dir, skipping
+    notes/, output/, hidden dirs and nested projects."""
+    base = sources_dir(root)
+    out: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        here = Path(dirpath)
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not d.startswith(".") and d not in SKIP_DIRS
+            and not (here / d / MARKER).is_file()
+        )
+        out += [here / f for f in sorted(filenames) if f.lower().endswith(".pdf")]
+    return out
+
+def note_for(pdf: Path) -> tuple[Path, Path | None]:
+    """Return (note path, project root or None) for a PDF."""
+    root = find_root(pdf.parent)
+    if root is None:
+        return reading_note_for(pdf), None
+    base = sources_dir(root)
+    rel = pdf.relative_to(base) if pdf.is_relative_to(base) else pdf.relative_to(root)
+    return root / "notes" / "sources" / rel.with_suffix(".norg"), root
+
+
+# ------------------------------------------------------------------ reading notes
+def _meta(note: Path, key: str) -> str:
+    m = re.search(rf"^{key}:\s*(.+)$", note.read_text(), flags=re.M)
+    return m.group(1).strip() if m else ""
+
+def reading_notes() -> list[Path]:
+    return sorted(p for p in READING.glob("*.norg") if p.name != "index.norg")
+
+def reading_note_for(pdf: Path) -> Path:
+    """Find the reading note whose `source:` is this PDF, else pick a free name."""
+    src = tilde(pdf)
+    for note in reading_notes():
+        if _meta(note, "source") == src:
+            return note
+    note = READING / f"{pdf.stem}.norg"
+    if note.exists() or note.name == "index.norg":   # same name, different PDF
+        note = READING / f"{pdf.stem}-{hashlib.sha1(src.encode()).hexdigest()[:6]}.norg"
+    return note
+
+
+# ------------------------------------------------------------------ papis
+def papis_meta(pdf: Path) -> dict[str, str]:
+    """Look the PDF up in papis by file name, then by citekey == stem."""
+    if not shutil.which("papis"):
+        return {}
+    fmt = "{doc[title]}\t{doc[author]}\t{doc[year]}\t{doc[ref]}"
+    for query in (f'files:"{pdf.name}"', f'ref:"{pdf.stem}"'):
+        try:
+            r = subprocess.run(
+                ["papis", *(["--lib", PAPIS_LIBRARY] if PAPIS_LIBRARY else []), "list", query, "--format", fmt],
+                capture_output=True, text=True, timeout=15,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return {}
+        lines = [l for l in r.stdout.splitlines() if l.strip()]
+        if lines:
+            title, author, year, ref = (lines[0].split("\t") + [""] * 4)[:4]
+            return {k: v for k, v in
+                    (("title", title), ("authors", author),
+                     ("year", year), ("citekey", ref)) if v}
+    return {}
+
+
+# ------------------------------------------------------------------ notes
+def ensure_note(pdf: Path) -> Path:
+    note, root = note_for(pdf)
+    if note.exists():
+        return note
+    note.parent.mkdir(parents=True, exist_ok=True)
+    meta  = papis_meta(pdf)
+    today = dt.date.today().isoformat()
+    note.write_text(TEMPLATE.read_text().format(
+        title=meta.get("title", pdf.stem),
+        authors=meta.get("authors", "(unknown)"),
+        year=meta.get("year", "(unknown)"),
+        citekey=meta.get("citekey", pdf.stem),
+        # reading notes carry their PDF's absolute path; project notes don't
+        # need it (the path mapping is the link) and it would go stale on moves
+        source_line="" if root else f"source: {tilde(pdf)}\n",
+        pdf_link=os.path.relpath(pdf, note.parent) if root else tilde(pdf),
+        today=today,
+    ))
+    log(f"created {note}")
+    sync_index(root) if root else sync_reading()
+    return note
+
+def clean_selection(text: str) -> str:
+    text = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", text)   # re-join hyphenated words
+    text = re.sub(r"\s*\n\s*", " ", text)
+    return re.sub(r"\s{2,}", " ", text).strip()
+
+def append_quote(note: Path, text: str, page: int) -> None:
+    """Append at the end of the `* Quotes` section, so quotes stay in reading order."""
+    body  = note.read_text()
+    block = f"  > {text}\n  -- p. {page}\n"
+    head = re.search(r"^\* Quotes[^\n]*\n", body, flags=re.M)
+    if head is None:
+        note.write_text(body.rstrip() + "\n\n* Quotes\n" + block + "\n")
+        return
+    nxt = re.search(r"^\* ", body[head.end():], flags=re.M)
+    end = head.end() + nxt.start() if nxt else len(body)
+    section = body[head.end():end].rstrip("\n")
+    section = (section + "\n\n" if section.strip() else "") + block
+    note.write_text(body[:head.end()] + section + "\n" + body[end:])
+
+
+# ------------------------------------------------------------------ index
+def _entry(link: str, note: Path, pdf_link: str) -> str:
+    status = _meta(note, "status")
+    return (f"  - {{:{link}:}}[{_meta(note, 'title') or note.stem}]"
+            + (f" ({status})" if status else "") + f" · {{/ {pdf_link}}}[pdf]")
+
+def _write_section(index: Path, heading: str, body: str, header: str = "") -> Path:
+    """Replace the top-level `* <heading>` section of index (create it if missing)."""
+    section = f"* {heading}\n" + (body or "  (none yet)\n")
+    text = index.read_text() if index.exists() else header
+    m = re.search(rf"^\* {re.escape(heading)}[^\n]*\n", text, flags=re.M)
+    if m:
+        nxt = re.search(r"^\* ", text[m.end():], flags=re.M)
+        end = m.end() + nxt.start() if nxt else len(text)
+        tail = text[end:]
+        text = text[:m.start()] + section + ("\n" + tail if tail else "")
+    else:
+        text = text.rstrip() + ("\n\n" if text.strip() else "") + section
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text(text)
+    return index
+
+def sync_index(root: Path) -> Path:
+    """Rewrite `* Sources` in <root>/notes/index.norg from the project's PDFs."""
+    notes = root / "notes"
+    lines = []
+    for pdf in iter_pdfs(root):
+        note, _ = note_for(pdf)
+        rel_pdf = os.path.relpath(pdf, notes)
+        if note.exists():
+            lines.append(_entry(str(note.relative_to(notes).with_suffix("")), note, rel_pdf))
+        else:
+            lines.append(f"  - {pdf.stem} (no notes) · {{/ {rel_pdf}}}[pdf]")
+    return _write_section(notes / "index.norg", "Sources",
+                          "".join(l + "\n" for l in lines))
+
+def sync_reading() -> Path:
+    """Rewrite `* Reading` in ~/notes/reading/index.norg, grouped by PDF folder."""
+    groups: dict[str, list[str]] = {}
+    for note in reading_notes():
+        src = _meta(note, "source")
+        folder = tilde(Path(src).expanduser().parent) if src else "(unknown source)"
+        line = _entry(note.stem, note, src)
+        if src and not Path(src).expanduser().exists():
+            line += " (pdf missing)"
+        groups.setdefault(folder, []).append(line)
+    body = "".join(f"** {folder}\n" + "".join(l + "\n" for l in lines)
+                   for folder, lines in sorted(groups.items()))
+    today = dt.date.today().isoformat()
+    header = ("@document.meta\ntitle: reading\n"
+              f"authors: [{AUTHOR}]\n"
+              "categories: [reading, index]\n"
+              f"created: {today}\nupdated: {today}\n@end\n\n"
+              "Notes for PDFs that aren't in a project. `project adopt <folder>`\n"
+              "moves the ones inside that folder into the new project.\n")
+    return _write_section(READING / "index.norg", "Reading", body, header)
+
+def adopt_notes(root: Path) -> tuple[list[Path], list[Path]]:
+    """Move reading notes whose PDF now belongs to `root` into the project.
+    Returns (moved notes, skipped notes whose target already exists)."""
+    moved, skipped = [], []
+    for note in reading_notes():
+        src = _meta(note, "source")
+        if not src:
+            continue
+        pdf = Path(src).expanduser()
+        if find_root(pdf.parent) != root:
+            continue
+        target, _ = note_for(pdf)
+        if target.exists():
+            skipped.append(note)
+            continue
+        text = note.read_text()
+        text = re.sub(r"^source:[^\n]*\n", "", text, count=1, flags=re.M)
+        text = text.replace(f"{{/ {src}}}", f"{{/ {os.path.relpath(pdf, target.parent)}}}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        note.unlink()
+        moved.append(target)
+        log(f"adopted {note} -> {target}")
+    sync_index(root)
+    sync_reading()
+    return moved, skipped
+
+
+# ------------------------------------------------------------------ inbox
+def selection() -> str:
+    """Primary selection, falling back to the clipboard."""
+    for args in (["wl-paste", "--primary", "--no-newline"], ["wl-paste", "--no-newline"]):
+        r = subprocess.run(args, capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return ""
+
+def active_window() -> str:
+    r = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True)
+    try:
+        win = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        return ""
+    return " — ".join(x for x in (win.get("class", ""), win.get("title", "")) if x)
+
+def new_inbox_note(with_selection: bool) -> tuple[Path, int]:
+    """Write a fleeting note (same fields as the nvim InboxAutoMeta autocmd).
+    Returns the note and the 1-based line of its empty heading."""
+    now   = dt.datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    INBOX.mkdir(parents=True, exist_ok=True)
+    note = INBOX / f"{now:%Y%m%d-%H%M%S}.norg"
+    n = 1
+    while note.exists():                       # two captures in the same second
+        n += 1
+        note = INBOX / f"{now:%Y%m%d-%H%M%S}-{n}.norg"
+    meta = [
+        "@document.meta",
+        f"title: {note.stem}",
+        f"authors: [{AUTHOR}]",
+        "categories: []",
+        "type: fleeting",
+        f"created: {today}",
+        f"updated: {today}",
+    ]
+    body = []
+    if with_selection:
+        source, text = active_window(), selection()
+        if source:
+            meta.append(f"source: {source}")
+        if text:
+            body = ["", *(f"> {line}" if line.strip() else ">" for line in text.splitlines())]
+    lines = [*meta, "@end", "", "* ", *body, ""]
+    note.write_text("\n".join(lines))
+    log(f"inbox {note}")
+    return note, len(meta) + 3
+
+
+# ------------------------------------------------------------------ nvim
+def open_in_nvim(note: Path, line: int | None = None) -> None:
+    """Reuse the projnotes nvim window if it's running, else open a new one.
+    With `line`, start appending at the end of that line (inbox capture)."""
+    if NVIM_SOCKET.exists():
+        r = subprocess.run(["nvim", "--server", str(NVIM_SOCKET), "--remote", str(note)],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            if line:
+                subprocess.run(["nvim", "--server", str(NVIM_SOCKET), "--remote-send",
+                                f"<C-\\><C-n>:{line}<CR>:startinsert!<CR>"], capture_output=True)
+            subprocess.run(["hyprctl", "dispatch",
+                            f'hl.dsp.focus({{ window = "class:{NVIM_APP_ID}" }})'],
+                           capture_output=True)
+            return
+        NVIM_SOCKET.unlink(missing_ok=True)   # stale socket
+    subprocess.Popen(
+        ["setsid", "uwsm-app", "--", "xdg-terminal-exec", f"--app-id={NVIM_APP_ID}",
+         "-e", "nvim", "--listen", str(NVIM_SOCKET),
+         *([f"+{line}", "+startinsert!"] if line else []), str(note)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+# ------------------------------------------------------------------ main
+COMMANDS = {"quote", "open", "note", "sync", "list", "adopt-notes", "inbox", "open-active"}
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["open-active"]:
+        title = ""
+        r = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True)
+        try:
+            title = json.loads(r.stdout).get("initialTitle", "")
+        except json.JSONDecodeError:
+            pass
+        if not title.startswith("bookokrat:"):
+            notify("Focus a PDF opened with pdf-open first")
+            return 1
+        argv = ["open", title.removeprefix("bookokrat:")]
+    if argv[:1] == ["inbox"]:
+        log(f"inbox {argv[1:]!r}")
+        open_in_nvim(*new_inbox_note("--selection" in argv[1:]))
+        return 0
+    if len(argv) < 2 or argv[0] not in COMMANDS:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cmd, target = argv[0], Path(argv[1]).expanduser().resolve()
+    log(f"{cmd} {argv[1:]!r}")
+
+    if cmd in {"sync", "list", "adopt-notes"}:
+        root = find_root(target)
+        if cmd == "sync" and root is None and target.is_relative_to(READING.resolve()):
+            print(sync_reading())
+            return 0
+        if root is None:
+            print(f"not inside a project: {target}", file=sys.stderr)
+            return 1
+        if cmd == "sync":
+            print(sync_index(root))
+        elif cmd == "list":
+            for pdf in iter_pdfs(root):
+                note, _ = note_for(pdf)
+                print(json.dumps({"pdf": str(pdf), "note": str(note),
+                                  "rel": str(pdf.relative_to(root)), "exists": note.exists()}))
+        else:
+            moved, skipped = adopt_notes(root)
+            for n in moved:
+                print(f"moved   {tilde(n)}")
+            for n in skipped:
+                print(f"skipped {tilde(n)} (project already has a note for that PDF)")
+        return 0
+
+    if not target.is_file():
+        notify(f"PDF not found: {target}", "critical")
+        return 1
+    note = ensure_note(target)
+
+    if cmd == "note":
+        print(note)
+    elif cmd == "open":
+        open_in_nvim(note)
+    elif cmd == "quote":
+        if len(argv) < 4:
+            print("usage: quote <pdf> <page> <text>", file=sys.stderr)
+            return 2
+        text = clean_selection(argv[3])
+        if not text:
+            notify("Nothing selected")
+            return 1
+        try:
+            page = int(argv[2]) + PAGE_OFFSET
+        except ValueError:
+            page = 0
+        append_quote(note, text, page)
+        notify(f"p. {page} → {note.name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Open today's Neorg journal entry in the floating projnotes nvim
+# (same window as Super+N / notes search). Reuses it if already running.
+sock="${XDG_RUNTIME_DIR:-/tmp}/projnotes-nvim.sock"
+app_id="org.phuniverse.projnotes"
+
+if [[ -S $sock ]] && nvim --server "$sock" --remote-send '<C-\><C-n>:Neorg journal today<CR>' 2>/dev/null; then
+  hyprctl dispatch "hl.dsp.focus({ window = \"class:$app_id\" })" >/dev/null
+  exit
+fi
+rm -f "$sock" # stale socket
+# Wait for LazyVim's VeryLazy setup: running the journal earlier breaks the
+# template copy (ashen's TextYankPost handler errors on neorg's `1d`).
+open_after_startup="lua vim.api.nvim_create_autocmd('User', { pattern = 'VeryLazy', once = true,
+  callback = function() vim.schedule(function() vim.cmd('Neorg journal today') end) end })"
+setsid uwsm-app -- xdg-terminal-exec --app-id="$app_id" \
+  -e nvim --listen "$sock" -c "$open_after_startup" >/dev/null 2>&1 &

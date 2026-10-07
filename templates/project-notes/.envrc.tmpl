@@ -1,0 +1,4 @@
+# Activate per-project uv env if present, then renv if present.
+# direnv reads this file on `cd` into the project.
+[ -d .venv ] && source .venv/bin/activate
+[ -f renv/activate.R ] && export R_PROFILE=renv/activate.R

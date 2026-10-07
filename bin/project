@@ -1,0 +1,670 @@
+#!/usr/bin/env python3
+"""project: create, adopt, promote and archive projnotes projects.
+
+Projects live in <projects>/_incubation, _active and _archive (see
+~/.config/projnotes/config); each has a notes/ folder and a section in
+<notes>/projects/index.norg."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# ------------------------------------------------------------------ config
+def load_config() -> dict[str, str]:
+    """~/.config/projnotes/config: `key = value` lines, `#` comments; ~ and $VARS expand."""
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    cfg: dict[str, str] = {}
+    try:
+        for line in (base / "projnotes" / "config").read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                cfg[key.strip()] = os.path.expandvars(value.strip().strip("\"'"))
+    except OSError:
+        pass
+    return cfg
+
+CONFIG = load_config()
+
+def cfg_path(key: str, default: str) -> Path:
+    return Path(os.path.expanduser(CONFIG.get(key) or default))
+
+def cfg_paths(key: str, default: str) -> list[Path]:
+    """A `:`-separated list of folders."""
+    return [Path(os.path.expanduser(p)) for p in (CONFIG.get(key) or default).split(":") if p]
+
+# ------------------------------------------------------------------ paths
+HOME               = Path.home()
+SCRIPTS            = Path(__file__).resolve().parent
+TEMPLATE_ROOT      = SCRIPTS.parent / "templates" / "project-notes"
+NOTES              = cfg_path("notes", "~/notes")
+PROJECTS_ROOT      = cfg_path("projects", "~/projects")
+AUTHOR             = CONFIG.get("author") or os.environ.get("USER", "me")
+INCUBATION         = PROJECTS_ROOT / "_incubation"
+ACTIVE             = PROJECTS_ROOT / "_active"
+ARCHIVE            = PROJECTS_ROOT / "_archive"
+NOTES_INDEX        = NOTES / "projects" / "index.norg"
+LOG_DIR            = Path.home() / ".local" / "state" / "projnotes"
+LOG_FILE           = LOG_DIR / "project.log"
+
+CODE_EXTENSIONS    = {".py", ".R", ".qmd", ".ipynb", ".tex"}
+
+CHANGELOG_DIR      = HOME / ".local" / "state" / "project"
+PROJECT_CHANGELOG  = CHANGELOG_DIR / "project-lifecycle.log"
+
+
+# ------------------------------------------------------------------ util
+def log(msg: str) -> None:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    ts = _dt.datetime.now().isoformat(timespec="seconds")
+    LOG_FILE.write_text(
+        (LOG_FILE.read_text() if LOG_FILE.exists() else "")
+        + f"[{ts}] {msg}\n"
+    )
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"project: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+def _open_in_nvim(path: Path) -> None:
+    """Open a file in nvim, blocking until the user exits."""
+    try:
+        subprocess.run(["nvim", str(path)], check=False)
+    except FileNotFoundError:
+        # nvim not available — user can edit later
+        print(f"(nvim not on PATH; edit {path} by hand)")
+
+# ------------------------------------------------------------------ new
+def _copy_template(dest: Path, project_name: str) -> None:
+    """Copy TEMPLATE_ROOT to dest with .tmpl -> stripped and substitutions."""
+    for src_path in TEMPLATE_ROOT.rglob("*"):
+        rel = src_path.relative_to(TEMPLATE_ROOT)
+        target = dest / rel
+        if src_path.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        # File
+        if src_path.suffix == ".tmpl":
+            target = target.with_suffix("")   # drop .tmpl
+            text = src_path.read_text()
+            text = text.replace("{{PROJECT}}", project_name)
+            text = text.replace("{{TODAY}}", _dt.date.today().isoformat())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_path, target)
+
+def _append_index_section(project_name: str, stage: str = "incubation",
+                          folder: Path | None = None) -> None:
+    """Add a section for the project to notes/projects/index.norg.
+    `folder` is the real location of an adopted (symlinked) project."""
+    NOTES_INDEX.parent.mkdir(parents=True, exist_ok=True)
+    today = _dt.date.today().isoformat()
+    section = (
+        f"\n* {project_name}\n"
+        f"  ({{{{ status: {stage}, created: {today} }}}})\n"
+        f"  Notes: {{:{_tilde(PROJECTS_ROOT)}/_{stage}/{project_name}/notes/index:}}[notes]\n"
+    )
+    if folder is not None:
+        section += f"  Folder: {{/ {_tilde(folder)}/}}\n"
+    existing = NOTES_INDEX.read_text() if NOTES_INDEX.exists() else ""
+    if f"\n* {project_name}\n" in existing:
+        return   # idempotent — section already present
+    if not existing:
+        # New index file — seed with @document.meta
+        header = (
+            "@document.meta\n"
+            "title: projects index\n"
+            f"authors: [{AUTHOR}]\n"
+            f"created: {today}\n"
+            f"updated: {today}\n"
+            "categories: [project, index]\n"
+            "@end\n"
+        )
+        existing = header
+    NOTES_INDEX.write_text(existing + section)
+
+def cmd_new(args: argparse.Namespace) -> None:
+    name = args.name.strip()
+    if not name or "/" in name:
+        die(f"invalid project name: {name!r}")
+    if not TEMPLATE_ROOT.exists():
+        die(f"template missing at {TEMPLATE_ROOT}")
+
+    dest = INCUBATION / name
+    if dest.exists():
+        die(f"already exists: {dest}")
+
+    print(f"scaffolding {dest} …")
+    _copy_template(dest, name)
+    _append_index_section(name)
+    log(f"new {name}")
+    print(f"created {dest}")
+    print(f"updated {NOTES_INDEX}")
+
+    if not args.no_edit:
+        _open_in_nvim(dest / "README.md")
+
+# ---------------------------------------------------------------- adopt
+CAPTURE = SCRIPTS / "projnotes-capture"
+
+def _tilde(path: Path) -> str:
+    s = str(path)
+    return "~" + s[len(str(HOME)):] if s.startswith(str(HOME) + "/") else s
+
+def cmd_adopt(args: argparse.Namespace) -> None:
+    """Turn an existing folder into a project, in place. Nothing is moved:
+    the folder gets a .projnotes marker and notes/, and is symlinked into
+    ~/projects/_<stage>/<name> so pickers, promote and archive see it."""
+    folder = Path(args.folder).expanduser().resolve()
+    if not folder.is_dir():
+        die(f"not a directory: {folder}")
+    if folder in (HOME, Path("/")) or PROJECTS_ROOT.resolve().is_relative_to(folder):
+        die(f"refusing to adopt {folder}: it contains {_tilde(PROJECTS_ROOT)} itself")
+    name = (args.name or folder.name).strip()
+    if not name or "/" in name:
+        die(f"invalid project name: {name!r}")
+
+    stages = (INCUBATION, ACTIVE, ARCHIVE)
+    in_place = any(folder.parent == s.resolve() for s in stages if s.exists())
+    link = (INCUBATION if args.stage == "incubation" else ACTIVE) / name
+    for s in stages:
+        other = s / name
+        if (other.exists() or other.is_symlink()) and other.resolve() != folder:
+            die(f"a project named {name!r} already exists at {other}; use --name")
+
+    src = args.sources or ("sources" if (folder / "sources").is_dir() else ".")
+    if not (folder / src).is_dir():
+        die(f"sources dir not found: {folder / src}")
+
+    today  = _dt.date.today().isoformat()
+    marker = folder / ".projnotes"
+    if marker.exists():
+        print(f"{marker} already exists; keeping it")
+    else:
+        marker.write_text(
+            f"# projnotes marker: this folder is a project (adopted {today}).\n"
+            f'name = "{name}"\n'
+            f"# PDFs to take notes on, relative to this folder (\".\" = everywhere)\n"
+            f'sources = "{src}"\n'
+            "adopted = true\n")
+        print(f"wrote   {marker}  (sources = {src!r})")
+
+    (folder / "notes" / "sources").mkdir(parents=True, exist_ok=True)
+    index = folder / "notes" / "index.norg"
+    if not index.exists():
+        tmpl = (TEMPLATE_ROOT / "notes" / "index.norg.tmpl").read_text()
+        index.write_text(tmpl.replace("{{PROJECT}}", name).replace("{{TODAY}}", today)
+                             .replace("Project created.", f"Adopted {_tilde(folder)}."))
+        print(f"wrote   {index}")
+    if args.scaffold:
+        for sub in ("sources", "code", "output"):
+            (folder / sub).mkdir(exist_ok=True)
+
+    if in_place:
+        print(f"{folder} is already under {_tilde(PROJECTS_ROOT)}; no link needed")
+    elif not link.is_symlink():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(folder)
+        print(f"linked  {link} -> {folder}")
+    _append_index_section(name, args.stage, None if in_place else folder)
+    print(f"updated {NOTES_INDEX}")
+
+    # Reading notes taken before this was a project move into it.
+    r = subprocess.run([str(CAPTURE), "adopt-notes", str(folder)],
+                       capture_output=True, text=True)
+    print(r.stdout.rstrip() or "no reading notes to move", file=sys.stdout)
+    if r.returncode != 0:
+        print(r.stderr.rstrip(), file=sys.stderr)
+    log(f"adopt {name} {folder}")
+
+# ---------------------------------------------------------------- validate
+
+STANDARD_SUBFOLDERS = {"sources", "code", "output", "notes", "data", "env"}
+PLACEHOLDER_MARKER  = "<one-paragraph statement"   # from README.md.tmpl
+
+def _find_project(name: str) -> tuple[Path, str] | None:
+    """Return (path, state) where state is 'incubation' or 'active'."""
+    for root, state in ((INCUBATION, "incubation"), (ACTIVE, "active")):
+        candidate = root / name
+        if candidate.is_dir():
+            return candidate, state
+    return None
+
+def _has_code_file(project: Path) -> bool:
+    for path in project.rglob("*"):
+        if path.is_file() and path.suffix in CODE_EXTENSIONS:
+            return True
+    return False
+
+def cmd_validate(args: argparse.Namespace) -> None:
+    found = _find_project(args.name)
+    if found is None:
+        die(f"no project named {args.name!r} in _incubation/ or _active/")
+    project, state = found
+    print(f"validating {project} ({state})")
+
+    fails = 0
+    warns = 0
+
+    def _check(label: str, ok: bool, hint: str = "") -> None:
+        nonlocal fails
+        mark = "\033[32mPASS\033[0m" if ok else "\033[31mFAIL\033[0m"
+        print(f"  {mark}  {label}")
+        if not ok:
+            fails += 1
+            if hint:
+                print(f"         {hint}")
+
+    def _warn(label: str, ok: bool, hint: str = "") -> None:
+        nonlocal warns
+        if ok:
+            print(f"  \033[32mPASS\033[0m  {label}")
+        else:
+            print(f"  \033[33mWARN\033[0m  {label}")
+            warns += 1
+            if hint:
+                print(f"         {hint}")
+
+    # ---- Hard requirements ----
+    readme = project / "README.md"
+    readme_ok = readme.is_file() and readme.stat().st_size > 50
+    if readme_ok:
+        body = readme.read_text()
+        readme_ok = PLACEHOLDER_MARKER not in body
+    _check("README.md present + goal statement filled in",
+           readme_ok,
+           "edit README.md — replace the '<one-paragraph statement…>' placeholder")
+
+    index_text = NOTES_INDEX.read_text() if NOTES_INDEX.exists() else ""
+    _check(f"section '* {args.name}' in notes/projects/index.norg",
+           f"\n* {args.name}\n" in index_text,
+           f"run: project new {args.name} (or add the section by hand)")
+
+    _check("at least one code file (.py/.R/.qmd/.ipynb/.tex)",
+           _has_code_file(project),
+           "add a code file — no code file means this isn't a project by Phase 7 rules")
+
+    missing = sorted(sub for sub in STANDARD_SUBFOLDERS
+                     if not (project / sub).is_dir())
+    (_warn if project.is_symlink() else _check)(
+           "standard template subfolders present",
+           not missing,
+           f"missing: {', '.join(missing)}")
+
+    # ---- Soft warnings ----
+    _warn(".envrc present (auto-activates uv / renv env on cd)",
+          (project / ".envrc").is_file())
+    _warn(".gitignore present",
+          (project / ".gitignore").is_file())
+
+    print()
+    if fails:
+        print(f"\033[31m{fails} check(s) failed.\033[0m {warns} warning(s).")
+        sys.exit(1)
+    if warns:
+        print(f"\033[32mAll hard checks passed.\033[0m {warns} warning(s).")
+    else:
+        print("\033[32mAll checks passed.\033[0m")
+
+# ---------------------------------------------------------------- delete
+
+def _remove_index_section(name: str) -> bool:
+    """Strip a `* <name>` section (and its indented body) from
+    notes/projects/index.norg. Returns True if a section was removed."""
+    if not NOTES_INDEX.exists():
+        return False
+    lines = NOTES_INDEX.read_text().splitlines(keepends=True)
+    out, skipping, removed = [], False, False
+    for line in lines:
+        # section start for our target?
+        if line.rstrip("\n") == f"* {name}":
+            skipping = True
+            removed  = True
+            continue
+        # section start for a different project → stop skipping
+        if skipping and line.startswith("* ") and line.rstrip("\n") != f"* {name}":
+            skipping = False
+        if not skipping:
+            out.append(line)
+    if removed:
+        NOTES_INDEX.write_text("".join(out))
+    return removed
+
+def cmd_delete(args: argparse.Namespace) -> None:
+    # Explicit block on non-incubation targets — archived work stays
+    # archived, and active projects should be archived first if you're
+    # really done with them.
+    for other, label in ((ACTIVE, "_active"), (ARCHIVE, "_archive")):
+        if (other / args.name).is_dir():
+            die(f"{args.name} lives in {label}/ — delete is _incubation only. "
+                f"Use 'project archive' first, or rm -rf by hand if you're sure.")
+
+    project = INCUBATION / args.name
+    if not project.is_dir():
+        die(f"no incubation project named {args.name!r}")
+
+    if not args.force:
+        resp = input(f"delete {project}? [y/N] ").strip().lower()
+        if resp != "y":
+            print("aborted")
+            return
+
+    if project.is_symlink():
+        folder = project.resolve()
+        project.unlink()
+        print(f"unlinked adopted project; folder kept at {folder}")
+        print(f"  (its .projnotes and notes/ are untouched)")
+    else:
+        shutil.rmtree(project)
+        print(f"removed {project}")
+    removed = _remove_index_section(args.name)
+    log(f"delete {args.name}")
+    if removed:
+        print(f"stripped '* {args.name}' section from {NOTES_INDEX}")
+    else:
+        print(f"(no section for {args.name} found in {NOTES_INDEX})")
+
+# ---------------------------------------------------------------- promote
+
+def _nvim_socket_paths() -> list[Path]:
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if not xdg:
+        print("    debug: XDG_RUNTIME_DIR not set", flush=True)
+        return []
+    root = Path(xdg)
+    if not root.is_dir():
+        print(f"    debug: {root} not a directory", flush=True)
+        return []
+    matches   = list(root.rglob("nvim*"))
+    sockets   = [p for p in matches if p.is_socket()]
+    non_socks = [p for p in matches if not p.is_socket()]
+    print(f"    debug: {len(matches)} matches under {root}, "
+          f"{len(sockets)} are sockets", flush=True)
+    if non_socks:
+        print(f"    debug: non-socket matches: {non_socks[:5]}", flush=True)
+    return sockets
+
+
+def _nvim_has_buffer_in(sock: Path, project: Path) -> bool | None:
+    expr = 'join(map(getbufinfo(), "v:val.name"), "\\n")'
+    try:
+        r = subprocess.run(
+            ["nvim", "--server", str(sock), "--remote-expr", expr],
+            capture_output=True, text=True, timeout=2.0,   # was 0.5
+        )
+        if r.returncode != 0:
+            # Debug for now — remove once safe-window is confirmed working
+            print(f"    debug: {sock}: rc={r.returncode} err={r.stderr.strip()!r}")
+            return None
+        project_resolved = project.resolve()
+        for buf_path in r.stdout.splitlines():
+            if not buf_path:
+                continue
+            try:
+                if Path(buf_path).resolve().is_relative_to(project_resolved):
+                    return True
+            except (OSError, ValueError):
+                continue
+        return False
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
+        print(f"    debug: {sock}: {type(e).__name__}: {e}")
+        return None
+
+
+def _snapper_snapshot(desc: str) -> str | None:
+    """Take a Snapper snapshot. Returns snapshot number, or None on any failure
+    (snapper missing, permission denied, etc.)."""
+    try:
+        r = subprocess.run(
+            ["sudo", "-n", "snapper", "create",
+             "--description", desc, "--print-number"],
+            capture_output=True, text=True, check=True, timeout=10,
+        )
+        return r.stdout.strip() or None
+    except (subprocess.CalledProcessError, FileNotFoundError,
+            subprocess.TimeoutExpired):
+        return None
+
+def _append_changelog(entry: str) -> None:
+    CHANGELOG_DIR.mkdir(parents=True, exist_ok=True)
+    ts = _dt.datetime.now().isoformat(timespec="seconds")
+    existing = PROJECT_CHANGELOG.read_text() if PROJECT_CHANGELOG.exists() else ""
+    PROJECT_CHANGELOG.write_text(existing + f"[{ts}] {entry}\n")
+
+def _update_index_section_promote(name: str) -> None:
+    """Inside the `* <name>` section of the index, flip
+    `status: incubation` → `status: active, promoted: <date>` and
+    rewrite the `_incubation/<name>` path prefix to `_active/<name>`."""
+    if not NOTES_INDEX.exists():
+        return
+    today  = _dt.date.today().isoformat()
+    lines  = NOTES_INDEX.read_text().splitlines(keepends=True)
+    in_section = False
+    for i, line in enumerate(lines):
+        if line.rstrip("\n") == f"* {name}":
+            in_section = True
+            continue
+        if in_section and line.startswith("* "):
+            in_section = False
+        if in_section:
+            line = line.replace("status: incubation",
+                                f"status: active, promoted: {today}")
+            line = line.replace(f"_incubation/{name}", f"_active/{name}")
+            lines[i] = line
+    NOTES_INDEX.write_text("".join(lines))
+
+def cmd_promote(args: argparse.Namespace) -> None:
+    project_incub  = INCUBATION / args.name
+    project_active = ACTIVE / args.name
+    if not project_incub.is_dir():
+        die(f"no incubation project named {args.name!r}")
+    if project_active.exists():
+        die(f"already at {project_active}")
+
+    # 1. validate — refuse on any hard fail
+    print("→ validating …")
+    try:
+        cmd_validate(argparse.Namespace(name=args.name))
+    except SystemExit as e:
+        if e.code:
+            die("validation failed — fix issues above then re-run promote", code=e.code)
+
+    # 2. safe-window check
+    if not args.force:
+        print("→ safe-window check (nvim sockets) …")
+        blocking, unknown = [], []
+        for sock in _nvim_socket_paths():
+            result = _nvim_has_buffer_in(sock, project_incub)
+            if result is True:  blocking.append(sock)
+            elif result is None: unknown.append(sock)
+        if blocking:
+            die(f"nvim has buffers open under {project_incub}:\n"
+                + "\n".join(f"    {s}" for s in blocking)
+                + "\nclose them (or pass --force) and re-run.")
+        if unknown:
+            print(f"    warn: {len(unknown)} socket(s) unqueryable; assumed safe.")
+
+    # 3. snapper snapshot (soft-fail until B8 lands)
+    today = _dt.date.today().isoformat()
+    snap_desc = f"pre-promote {args.name} {today}"
+    print(f"→ snapper snapshot: {snap_desc}")
+    snap_num = _snapper_snapshot(snap_desc)
+    if snap_num:
+        print(f"    snapshot #{snap_num}")
+    else:
+        print("    warn: snapper unavailable — continuing without snapshot.")
+
+    # 4. move
+    print(f"→ moving {project_incub} → {project_active}")
+    ACTIVE.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(project_incub), str(project_active))
+
+    # 5. index section update
+    print(f"→ updating index section in {NOTES_INDEX}")
+    _update_index_section_promote(args.name)
+
+    # 6. changelog
+    snap_str  = f" (snap #{snap_num})" if snap_num else " (no snapshot)"
+    force_str = " [--force]" if args.force else ""
+    _append_changelog(f"promote {args.name}{snap_str}{force_str}")
+    log(f"promote {args.name}")
+
+    print(f"promoted {args.name}: now in {project_active}")
+
+# ---------------------------------------------------------------- archive
+
+def _pop_index_section(name: str) -> str | None:
+    """Extract AND remove the `* <name>` section from notes/projects/index.norg.
+    Returns the removed text (with trailing newlines), or None if not found."""
+    if not NOTES_INDEX.exists():
+        return None
+    lines = NOTES_INDEX.read_text().splitlines(keepends=True)
+    section_lines, kept, skipping = [], [], False
+    for line in lines:
+        if line.rstrip("\n") == f"* {name}":
+            skipping = True
+            section_lines.append(line)
+            continue
+        if skipping and line.startswith("* ") and line.rstrip("\n") != f"* {name}":
+            skipping = False
+        (section_lines if skipping else kept).append(line)
+    if not section_lines:
+        return None
+    NOTES_INDEX.write_text("".join(kept))
+    return "".join(section_lines)
+
+def cmd_archive(args: argparse.Namespace) -> None:
+    project_active  = ACTIVE  / args.name
+    project_archive = ARCHIVE / args.name
+    if not project_active.is_dir():
+        die(f"no active project named {args.name!r}")
+    if project_archive.exists():
+        die(f"already archived at {project_archive}")
+
+    today = _dt.date.today().isoformat()
+
+    # 1. snapper (soft-fail, same as promote)
+    snap_desc = f"pre-archive {args.name} {today}"
+    print(f"→ snapper snapshot: {snap_desc}")
+    snap_num = _snapper_snapshot(snap_desc)
+    if snap_num:
+        print(f"    snapshot #{snap_num}")
+    else:
+        print("    warn: snapper unavailable — continuing without snapshot.")
+
+    # 2. notes/ stays inside the project folder so its links to sources/
+    #    keep working; it moves along with the folder in step 3.
+
+    # 3. move project folder _active/ → _archive/
+    print(f"→ moving {project_active} → {project_archive}")
+    ARCHIVE.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(project_active), str(project_archive))
+
+    # 4. pop section from index, write archived note
+    print(f"→ moving index section → notes/projects/_archive/{args.name}.norg")
+    section = _pop_index_section(args.name)
+    archived_dir = NOTES / "projects" / "_archive"
+    archived_dir.mkdir(parents=True, exist_ok=True)
+    archived_note = archived_dir / f"{args.name}.norg"
+
+    user = AUTHOR
+    meta = (
+        "@document.meta\n"
+        f"title: {args.name}\n"
+        f"authors: [{user}]\n"
+        f"created: {today}\n"
+        f"updated: {today}\n"
+        "categories: [project, archive]\n"
+        "@end\n\n"
+    )
+    body = section or (
+        f"* {args.name}\n"
+        f"  (section not found in index at archive time — reconstruct from log)\n\n"
+    )
+    final_status = (
+        "\n* Final status\n"
+        f"  Archived {today}.\n"
+        f"  Project folder: {{/ {_tilde(PROJECTS_ROOT)}/_archive/{args.name}/}}\n"
+        f"  Notes: {{:{_tilde(PROJECTS_ROOT)}/_archive/{args.name}/notes/index:}}[notes]\n"
+    )
+    archived_note.write_text(meta + body + final_status)
+
+    # 5. changelog
+    snap_str = f" (snap #{snap_num})" if snap_num else " (no snapshot)"
+    _append_changelog(f"archive {args.name}{snap_str}")
+    log(f"archive {args.name}")
+
+    print(f"archived {args.name}: {project_archive}")
+
+
+# ------------------------------------------------------------------ stubs
+def _not_yet(name: str) -> None:
+    die(f"'{name}' subcommand not yet implemented", code=2)
+
+#def cmd_validate(_): _not_yet("validate")
+#def cmd_promote (_): _not_yet("promote")
+#def cmd_archive (_): _not_yet("archive")
+def cmd_dormant (_): _not_yet("dormant")
+
+# ------------------------------------------------------------------ main
+def main() -> None:
+    p = argparse.ArgumentParser(prog="project", description="project lifecycle")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_new = sub.add_parser("new", help="scaffold a new _incubation/<name>")
+    p_new.add_argument("name")
+    p_new.add_argument("--no-edit", action="store_true",
+                       help="don't open README.md in nvim afterwards")
+    p_new.set_defaults(func=cmd_new)
+
+    p_adopt = sub.add_parser("adopt", help="make an existing folder a project (in place)")
+    p_adopt.add_argument("folder", nargs="?", default=".")
+    p_adopt.add_argument("--name", help="project name (default: folder name)")
+    p_adopt.add_argument("--stage", choices=("incubation", "active"), default="active")
+    p_adopt.add_argument("--sources", help='PDF folder, relative (default: "sources" if present, else ".")')
+    p_adopt.add_argument("--scaffold", action="store_true",
+                         help="also create missing sources/ code/ output/")
+    p_adopt.set_defaults(func=cmd_adopt)
+
+    p_del = sub.add_parser("delete", help="delete an _incubation project (folder + index section)")
+    p_del.add_argument("name")
+    p_del.add_argument("--force", action="store_true",
+                       help="skip confirmation prompt")
+    p_del.set_defaults(func=cmd_delete)
+
+    p_prom = sub.add_parser("promote", help="promote _incubation → _active")
+    p_prom.add_argument("name")
+    p_prom.add_argument("--force", action="store_true",
+                        help="skip safe-window check")
+    p_prom.set_defaults(func=cmd_promote)
+
+
+    for cmd, fn, name_required in (
+            ("validate", cmd_validate, True),
+        #("promote",  cmd_promote,  True),
+            ("archive",  cmd_archive,  True),
+            ("dormant",  cmd_dormant,  False),
+    ):
+        sp = sub.add_parser(cmd, help=f"{cmd} a project")
+        if name_required:
+            sp.add_argument("name")
+        else:
+            sp.add_argument("name", nargs="?")
+        sp.set_defaults(func=fn)
+
+
+    args = p.parse_args()
+    args.func(args)
+
+if __name__ == "__main__":
+    main()
+
+

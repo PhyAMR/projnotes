@@ -1,0 +1,22 @@
+# projnotes settings, read by the CLI (bin/) and the Neovim plugin.
+# Copy to ~/.config/projnotes/config. `key = value`; ~ and $VARS expand;
+# lists are `:`-separated. Every key is optional; these are the defaults.
+
+# Notes outside projects: inbox/, notes/, hubs/, reading/, projects/index.norg
+notes = ~/notes
+
+# Projects: _incubation/, _active/, _archive/
+projects = ~/projects
+
+# Folders notes-index (and search) covers. Add course or work folders whose
+# .norg/.qmd/.tex you want in the same search.
+index_roots = ~/notes:~/projects
+
+# The only folders where .md files count as notes (guides); empty = none.
+guides =
+
+# papis library looked up for PDF titles/authors (empty: papis' default)
+papis_library =
+
+# authors: field of new notes (default: $USER)
+author =

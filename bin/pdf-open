@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# pdf-open: open a PDF in the configured viewer (sioyek or bookokrat).
+#
+# Everything that opens PDFs goes through here: projnotes (`gp` in notes),
+# texlab forward search, preview.nvim and the desktop PDF handler. Switching
+# viewers is one word in ~/.config/pdf-viewer ("bookokrat" or "sioyek").
+#
+#   pdf-open [--split] [--watch] [--page N] [--forward LINE TEXFILE] file.pdf
+#
+# bookokrat runs in its own kitty window titled "bookokrat:<pdf>". With
+# --split (texlab passes it) and a caller inside kitty, it runs in a kitty
+# split next to the caller instead. An open viewer is reused: forward search
+# goes through bookokrat's SyncTeX socket; a page jump reopens it at that
+# page (bookokrat has no page IPC). --watch (Quarto preview) makes bookokrat
+# reload the file on every render; an open watched viewer is left alone.
+set -euo pipefail
+
+VIEWER=$(tr -d '[:space:]' < "${XDG_CONFIG_HOME:-$HOME/.config}/pdf-viewer" 2>/dev/null || true)
+VIEWER=${VIEWER:-sioyek}
+BOOKOKRAT=${BOOKOKRAT:-bookokrat}
+
+split="" watch="" page="" fwd_line="" fwd_file="" pdf=""
+while (($#)); do
+  case $1 in
+    --split) split=1; shift ;;
+    --watch) watch=1; shift ;;
+    --page) page=$2; shift 2 ;;
+    --forward) fwd_line=$2; fwd_file=$3; shift 3 ;;
+    *) pdf=$1; shift ;;
+  esac
+done
+[[ -n $pdf ]] || { echo "usage: pdf-open [--split] [--watch] [--page N] [--forward LINE TEXFILE] file.pdf" >&2; exit 2; }
+pdf=$(realpath -- "$pdf")
+
+open_sioyek() {
+  local args=()
+  pgrep -x sioyek >/dev/null && args+=(--reuse-window)
+  [[ -n $page ]] && args+=(--page "$page")
+  [[ -n $fwd_line ]] && args+=(--forward-search-file "$fwd_file" --forward-search-line "$fwd_line")
+  setsid -f sioyek "${args[@]}" "$pdf" >/dev/null 2>&1
+}
+
+forward() { "$BOOKOKRAT" --synctex-forward "$fwd_line:1:$fwd_file" "$pdf" >/dev/null 2>&1; }
+# Hyprland's Lua dispatchers (this config is hyprland.lua)
+focus() { hyprctl dispatch "hl.dsp.focus({ window = \"address:$1\" })" >/dev/null; }
+close() { hyprctl dispatch "hl.dsp.window.close({ window = \"address:$1\" })" >/dev/null; }
+
+open_bookokrat() {
+  local title="bookokrat:$pdf" addr
+  addr=$(hyprctl clients -j | jq -r --arg t "$title" \
+    'first(.[] | select(.initialTitle == $t) | .address) // empty')
+
+  if [[ -n $addr ]]; then
+    if [[ -n $fwd_line ]]; then
+      forward || true
+      focus "$addr"
+      return
+    fi
+    [[ -n $watch && -z $page ]] && return   # it reloads by itself
+    if [[ -z $page ]]; then
+      focus "$addr"
+      return
+    fi
+    close "$addr"   # reopen at $page
+    sleep 0.3
+  fi
+
+  local args=(--zen-mode)
+  [[ -n $watch ]] && args+=(--watch)
+  [[ -n $page ]] && args+=(--page "$page")
+  # bookokrat's library is the working directory: keep it per-folder.
+  (cd "$(dirname "$pdf")" && setsid -f uwsm-app -- xdg-terminal-exec \
+    --app-id=org.phuniverse.bookokrat --title="$title" \
+    -e "$BOOKOKRAT" "${args[@]}" "$pdf" >/dev/null 2>&1)
+
+  if [[ -n $fwd_line ]]; then   # wait for the new instance's SyncTeX socket
+    (for _ in $(seq 25); do sleep 0.2; forward && break; done) &
+  fi
+}
+
+# Split mode: bookokrat in a kitty window beside the caller, same OS window.
+# The window carries the user vars bookokrat_pdf=<hash of the path> and
+# bookokrat_parent=<caller's kitty window id>; nvim closes it by the latter.
+kitty_rc() { kitty @ --to "$KITTY_LISTEN_ON" "$@"; }
+
+open_bookokrat_split() {
+  local key match id
+  key=$(printf %s "$pdf" | md5sum | cut -c1-16)
+  match="var:bookokrat_pdf=$key"
+  id=$(kitty_rc ls --match "$match" 2>/dev/null |
+    jq -r 'first(.[].tabs[].windows[].id) // empty' || true)
+
+  if [[ -n $id ]]; then
+    if [[ -n $fwd_line ]]; then
+      forward || true   # leave focus in the editor
+      return
+    fi
+    [[ -n $watch && -z $page ]] && return   # it reloads by itself
+    if [[ -z $page ]]; then
+      kitty_rc focus-window --match "id:$id"
+      return
+    fi
+    kitty_rc close-window --match "id:$id"   # reopen at $page
+    sleep 0.3
+  fi
+
+  local args=(--zen-mode)
+  [[ -n $watch ]] && args+=(--watch)
+  [[ -n $page ]] && args+=(--page "$page")
+  # side by side: the caller's tab switches to the splits layout
+  kitty_rc goto-layout --match "window_id:$KITTY_WINDOW_ID" splits >/dev/null 2>&1 || true
+  kitty_rc launch --match "window_id:$KITTY_WINDOW_ID" --next-to "id:$KITTY_WINDOW_ID" --location=vsplit --keep-focus \
+    --cwd "$(dirname "$pdf")" --title "bookokrat:$pdf" \
+    --var "bookokrat_pdf=$key" --var "bookokrat_parent=$KITTY_WINDOW_ID" \
+    "$BOOKOKRAT" "${args[@]}" "$pdf" >/dev/null
+
+  if [[ -n $fwd_line ]]; then
+    (for _ in $(seq 25); do sleep 0.2; forward && break; done) &
+  fi
+}
+
+can_split() {
+  [[ -n $split && -n ${KITTY_LISTEN_ON:-} && -n ${KITTY_WINDOW_ID:-} ]] &&
+    kitty_rc ls --match "id:$KITTY_WINDOW_ID" >/dev/null 2>&1
+}
+
+case $VIEWER in
+  bookokrat) if can_split; then open_bookokrat_split; else open_bookokrat; fi ;;
+  *) open_sioyek ;;
+esac

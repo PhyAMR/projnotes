@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PDF (pdf-open)
+Comment=Open PDFs in the viewer chosen in ~/.config/pdf-viewer (bookokrat or sioyek)
+Exec=/home/phuniverse/.local/bin/pdf-open %f
+MimeType=application/pdf;
+Icon=application-pdf
+Terminal=false
+NoDisplay=true

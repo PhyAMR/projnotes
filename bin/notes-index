@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""notes-index: structure + metadata index over norg, qmd, tex and guide files.
+
+Markdown is only indexed in the `guides` folders of ~/.config/projnotes/config:
+elsewhere it is READMEs and context for tools, not notes.
+
+Each file yields a *file* entry (title, type, area, tags), one *heading* entry
+per heading and one *ref* entry per label (\\label{}, {#sec-…}, #| label:),
+all with line numbers. Norg links are kept for backlinks.
+
+The cache (~/.cache/notes-index/index.json) is keyed by path + mtime and is
+refreshed on every query: only changed files are re-parsed, so there is no
+daemon and the index is never stale.
+
+Metadata, same vocabulary in every format (missing fields are inferred from
+the path, so existing files need no back-filling):
+  norg  @document.meta   title / categories / type / area / created
+  qmd   YAML front matter title / categories (or tags) / type / area
+  tex   \\title{}, plus optional `% categories: a, b` `% type:` `% area:` lines
+
+  notes-index query [--json]   every entry (JSON array with --json)
+  notes-index links            norg links as JSON {target: [sources…]}
+  notes-index roots            the directories that are indexed
+  notes-index stats            entry counts per format/kind
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+# ------------------------------------------------------------------ config
+def load_config() -> dict[str, str]:
+    """~/.config/projnotes/config: `key = value` lines, `#` comments; ~ and $VARS expand."""
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    cfg: dict[str, str] = {}
+    try:
+        for line in (base / "projnotes" / "config").read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                cfg[key.strip()] = os.path.expandvars(value.strip().strip("\"'"))
+    except OSError:
+        pass
+    return cfg
+
+CONFIG = load_config()
+
+def cfg_path(key: str, default: str) -> Path:
+    return Path(os.path.expanduser(CONFIG.get(key) or default))
+
+def cfg_paths(key: str, default: str) -> list[Path]:
+    """A `:`-separated list of folders."""
+    return [Path(os.path.expanduser(p)) for p in (CONFIG.get(key) or default).split(":") if p]
+
+HOME  = Path.home()
+NOTES = cfg_path("notes", "~/notes")
+# Folders to index (config `index_roots`); the guides folders are always added.
+GUIDES = cfg_paths("guides", "")                      # the only places .md is indexed
+ROOTS = cfg_paths("index_roots", f"{NOTES}:{cfg_path('projects', '~/projects')}") + GUIDES
+EXTS  = {".norg", ".qmd", ".md", ".tex"}
+SKIP  = {"_freeze", "_book", "_site", "site_libs", "docs", "node_modules",
+         "__pycache__", "venv", "renv", "output",
+         "_extensions", "_extensions.bak"}   # quarto extensions (newdoc links the kit)
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "notes-index" / "index.json"
+# Extra exclusions: one glob per line, matched against the path relative to ~
+# (e.g. `Master/2sem/PCN/projects/data_pprojects/*`). `#` starts a comment.
+IGNORE = HOME / ".config" / "notes-index" / "ignore"
+VERSION = 4   # bump when parsing changes, to force a full re-parse
+
+# norg folder (under ~/notes or a project's notes/) -> type
+NORG_TYPES = {"inbox": "fleeting", "notes": "concept", "hubs": "hub", "journal": "journal",
+              "reading": "reading", "research": "research", "projects": "project",
+              "sources": "reading"}
+
+
+# ------------------------------------------------------------------ walk
+def ignore_globs() -> list[str]:
+    try:
+        lines = IGNORE.read_text().splitlines()
+    except OSError:
+        return []
+    return [l.strip().rstrip("/") for l in lines if l.strip() and not l.lstrip().startswith("#")]
+
+def ignored(path: str, globs: list[str]) -> bool:
+    rel = os.path.relpath(path, HOME)
+    return any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(rel, g + "/*") for g in globs)
+
+def walk() -> dict[str, float]:
+    """path -> mtime for every indexable file."""
+    files: dict[str, float] = {}
+    globs = ignore_globs()
+    seen: set[str] = set()
+    for root in ROOTS:
+        if not root.is_dir() or (real := os.path.realpath(root)) in seen:
+            continue
+        seen.add(real)
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in SKIP
+                           and not ignored(os.path.join(dirpath, d), globs)]
+            quarto = "_quarto.yml" in filenames
+            for name in filenames:
+                ext = os.path.splitext(name)[1]
+                if ext not in EXTS:
+                    continue
+                if ext == ".md" and not any(dirpath.startswith(str(g)) for g in GUIDES):
+                    continue
+                if ext == ".tex" and quarto:          # rendered by Quarto, not a source
+                    continue
+                path = os.path.join(dirpath, name)
+                if globs and ignored(path, globs):
+                    continue
+                try:
+                    files[path] = os.stat(path).st_mtime
+                except OSError:
+                    pass
+    return files
+
+
+# ------------------------------------------------------------------ inference
+def infer(path: Path, ext: str) -> tuple[str, str]:
+    """(type, area) from the path."""
+    try:
+        parts = path.relative_to(HOME).parts
+    except ValueError:
+        parts = path.parts
+    area = ""
+    if parts[0] == "Master" and len(parts) > 3 and re.fullmatch(r"\dsem", parts[1]):
+        area = parts[2]
+    elif parts[0] == "projects" and len(parts) > 3 and parts[1].startswith("_"):
+        area = parts[2]
+
+    if ext == ".md":
+        return "guide", area
+    if ext == ".norg":
+        folders = parts[:-1]
+        if folders and folders[-1] == "notes" and parts[0] == "projects":
+            return "project", area                     # a project's notes/index.norg
+        for d in reversed(folders):
+            if d in NORG_TYPES:
+                return NORG_TYPES[d], area
+        return "note", area
+    if parts[0] == "Master" and "notes" in parts:
+        return "course", area
+    if "projects" in parts[1:] or (parts[0] == "projects" and ext != ".md"):
+        return "report", area
+    return "doc", area
+
+
+# ------------------------------------------------------------------ parsing
+def as_list(value: str) -> list[str]:
+    value = value.strip().strip("[]")
+    return [v.strip().strip("'\"") for v in value.split(",") if v.strip().strip("'\"")]
+
+def norg_meta(lines: list[str]) -> tuple[dict, int]:
+    """@document.meta fields and the index of the line after @end."""
+    meta: dict = {}
+    if not lines or lines[0].strip() != "@document.meta":
+        return meta, 0
+    key = None
+    for i, line in enumerate(lines[1:], 1):
+        s = line.strip()
+        if s == "@end":
+            return meta, i + 1
+        if key and s == "]":
+            key = None
+        elif key:                                     # multi-line [ … ] list
+            meta[key] += as_list(s)
+        elif m := re.match(r"^([\w-]+):\s*(.*)$", s):
+            k, v = m.group(1), m.group(2).strip()
+            if v == "[":
+                key, meta[k] = k, []
+            else:
+                meta[k] = as_list(v) if v.startswith("[") else v
+    return meta, len(lines)
+
+def yaml_front(lines: list[str]) -> tuple[dict, int]:
+    """Top-level scalars and lists of a YAML front matter block (no PyYAML)."""
+    meta: dict = {}
+    if not lines or lines[0].strip() != "---":
+        return meta, 0
+    key = None
+    for i, line in enumerate(lines[1:], 1):
+        if line.strip() in {"---", "..."}:
+            return meta, i + 1
+        if key and (m := re.match(r"^\s+-\s+(.*)$", line)):
+            meta[key].append(m.group(1).strip().strip("'\""))
+        elif m := re.match(r"^([\w-]+):\s*(.*)$", line):
+            k, v = m.group(1), m.group(2).strip()
+            if not v:
+                key, meta[k] = k, []
+            else:
+                key = None
+                meta[k] = as_list(v) if v.startswith("[") else v.strip("'\"")
+    return {}, 0                                       # unterminated: not front matter
+
+def braced(s: str, start: int) -> str:
+    """Contents of the {…} group opening at s[start]."""
+    depth = 0
+    for i in range(start, len(s)):
+        depth += {"{": 1, "}": -1}.get(s[i], 0)
+        if depth == 0:
+            return s[start + 1:i]
+    return s[start + 1:]
+
+def tex_text(s: str) -> str:
+    s = s.replace("\\\\", " ")
+    s = re.sub(r"\\(label|footnote|cite\w*|ref)\{[^}]*\}", "", s)
+    s = re.sub(r"\\([&%$#_])", r"\1", s).replace("---", "—").replace("--", "–")
+    s = re.sub(r"\\[a-zA-Z]+\*?", "", s)
+    return re.sub(r"\s+", " ", s.replace("{", "").replace("}", "").replace("~", " ")).strip()
+
+def norg_link(target: str, base: Path) -> str | None:
+    target = target.strip()
+    if target.startswith("$"):                        # workspace-relative: not resolvable here
+        return None
+    p = Path(target).expanduser()
+    return os.path.normpath(p if p.is_absolute() else base / p)
+
+def parse(path: str) -> tuple[list[dict], list[str]]:
+    p, ext = Path(path), os.path.splitext(path)[1]
+    try:
+        lines = p.read_text(errors="replace").splitlines()
+    except OSError:
+        return [], []
+    heads: list[tuple[int, int, str]] = []            # (line, level, text)
+    refs: list[tuple[int, str]] = []
+    links: list[str] = []
+    title = ""
+
+    if ext == ".norg":
+        meta, start = norg_meta(lines)
+        block = False
+        for i, line in enumerate(lines[start:], start + 1):
+            s = line.strip()
+            if block:
+                block = s != "@end"
+                continue
+            if s.startswith("@") and s != "@end":
+                block = True
+            elif m := re.match(r"^(\*{1,6})\s+(.+)$", s):
+                heads.append((i, len(m.group(1)), m.group(2).strip()))
+            for m in re.finditer(r"\{:([^:}]+):[^}]*\}", line):
+                if t := norg_link(m.group(1) + ".norg", p.parent):
+                    links.append(t)
+            for m in re.finditer(r"\{/\s*([^}]+)\}", line):
+                if t := norg_link(re.sub(r":\d+$", "", m.group(1)), p.parent):
+                    links.append(t)
+    elif ext in {".qmd", ".md"}:
+        meta, start = yaml_front(lines)
+        fence = False
+        for i, line in enumerate(lines[start:], start + 1):
+            if re.match(r"^\s*(```|~~~)", line):
+                fence = not fence
+                if not fence:
+                    continue
+            if m := re.match(r"^#\|\s*label:\s*([\w:-]+)", line):
+                refs.append((i, m.group(1)))
+            if fence:
+                continue
+            if m := re.match(r"^(#{1,6})\s+(.*?)\s*(\{[^}]*\})?\s*$", line):
+                heads.append((i, len(m.group(1)), m.group(2)))
+            for m in re.finditer(r"\{#([\w][\w:-]*)", line):
+                refs.append((i, m.group(1)))
+    else:  # .tex
+        meta = {}
+        for i, line in enumerate(lines, 1):
+            if m := re.match(r"^%\s*(title|categories|tags|type|area):\s*(.+)$", line):
+                k, v = m.group(1), m.group(2).strip()
+                meta[k] = as_list(v) if k in {"categories", "tags"} else v
+                continue
+            code = re.sub(r"(?<!\\)%.*", "", line)
+            if not title and (m := re.search(r"\\title\s*\{", code)):
+                title = tex_text(braced(code, m.end() - 1))
+            for m in re.finditer(r"\\(part|chapter|section|subsection|subsubsection)\*?\s*\{", code):
+                level = ["part", "chapter", "section", "subsection", "subsubsection"].index(m.group(1))
+                heads.append((i, max(level, 1), tex_text(braced(code, m.end() - 1))))
+            for m in re.finditer(r"\\label\{([^}]+)\}", code):
+                refs.append((i, m.group(1)))
+        if not (title or heads or refs or meta):       # \input fragment (figure, table…)
+            return [], []
+
+    typ, area = infer(p, ext)
+    tags  = meta.get("categories") or meta.get("tags") or []
+    tags  = as_list(tags) if isinstance(tags, str) else tags
+    title = str(meta.get("title") or title or (heads[0][2] if heads else "") or p.stem)
+    base  = {"p": path, "x": ext[1:], "ti": title,
+             "ty": str(meta.get("type") or typ), "a": str(meta.get("area") or area), "tg": tags}
+    entries = [{**base, "k": "file", "l": 1, "t": title}]
+    entries += [{**base, "k": "heading", "l": l, "lv": lv, "t": t} for l, lv, t in heads if t]
+    head_lines = {l for l, _, _ in heads}            # `\section{X}\label{x}`: the heading is enough
+    entries += [{**base, "k": "ref", "l": l, "t": r} for l, r in refs if l not in head_lines]
+    return entries, links
+
+
+# ------------------------------------------------------------------ cache
+def load() -> dict:
+    files = walk()
+    try:
+        cache = json.loads(CACHE.read_text())
+        if cache.get("v") != VERSION:
+            raise ValueError
+    except (OSError, ValueError):
+        cache = {"v": VERSION, "files": {}}
+    old, new, dirty = cache["files"], {}, False
+    for path, mtime in files.items():
+        hit = old.get(path)
+        if hit and hit["m"] == mtime:
+            new[path] = hit
+        else:
+            entries, links = parse(path)
+            new[path], dirty = {"m": mtime, "e": entries, "ln": links}, True
+    dirty = dirty or len(new) != len(old)
+    cache["files"] = new
+    if dirty:
+        CACHE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache, separators=(",", ":")))
+        tmp.replace(CACHE)
+    return new
+
+def entries(files: dict) -> list[dict]:
+    """Norg first (newest first), then everything else by path."""
+    order = sorted(files, key=lambda p: (not p.endswith(".norg"),
+                                         -files[p]["m"] if p.endswith(".norg") else 0, p))
+    return [e for p in order for e in files[p]["e"]]
+
+
+# ------------------------------------------------------------------ main
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else ""
+    if cmd == "roots":
+        print("\n".join(str(r) for r in ROOTS if r.is_dir()))
+    elif cmd == "query":
+        es = entries(load())
+        if "--json" in argv:
+            json.dump(es, sys.stdout, separators=(",", ":"))
+        else:
+            home = str(HOME)
+            for e in es:
+                path = "~" + e["p"][len(home):] if e["p"].startswith(home + "/") else e["p"]
+                print(f"{path}:{e['l']}\t{e['k']}\t{e['t']}")
+    elif cmd == "links":
+        back: dict[str, list[str]] = {}
+        for path, f in load().items():
+            for t in f["ln"]:
+                back.setdefault(t, []).append(path)
+        json.dump(back, sys.stdout)
+    elif cmd == "stats":
+        counts: dict[str, int] = {}
+        for f in load().values():
+            for e in f["e"]:
+                counts[f"{e['x']:5} {e['k']}"] = counts.get(f"{e['x']:5} {e['k']}", 0) + 1
+        for k, n in sorted(counts.items()):
+            print(f"{n:7}  {k}")
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except BrokenPipeError:                            # `notes-index query | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(0)
