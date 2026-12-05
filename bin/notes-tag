@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""notes-tag: the tags (stimuli) of every knowledge file.
+
+  notes-tag auto [--dry]            the claude pass: tag every file that has no tags of yours yet,
+                                    from the vocabulary (~/notes/_tags/vocabulary.tsv); PDFs also
+                                    get the keywords written in them (source: machine)
+  notes-tag review [COMMUNITY]      go through files one by one and make their tags yours
+  notes-tag show PATH               a file's tags and who set them
+  notes-tag set PATH "a, b, c"      set your tags for a file (replaces the others)
+  notes-tag stats                   coverage, sources, degree distribution, single-file tags
+  notes-tag export [DIR]            the network for analysis (default ~/notes/_map/network):
+                                    nodes.csv, edges.csv (file-tag, with source), journal.csv
+                                    (day-tag), communities.csv, network.graphml
+
+Files are the knowledge files of ~/Master, ~/Work and ~/code (see lib/corpus.py).
+The community a file lives in is a node attribute, never an edge.
+"""
+from __future__ import annotations
+
+import collections
+import csv
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import corpus  # noqa: E402
+import tagstore as ts  # noqa: E402
+
+B, D, R, G, Y, X = "\033[1m", "\033[2m", "\033[31m", "\033[32m", "\033[33m", "\033[0m"
+
+
+def machine_tags(vocab) -> dict[str, list[str]]:
+    """Keywords the PDFs carry themselves (pdf-keywords cache), mapped onto the vocabulary."""
+    f = ts.HOME / ".cache/notes-map/pdf-tags.json"
+    out = {}
+    try:
+        rows = json.loads(f.read_text())
+    except (OSError, ValueError):
+        return out
+    for r in rows:
+        tags = [ts.normalize(t, vocab) for t, s in r.get("tag_src", {}).items() if s in ("meta", "page", "arxiv")]
+        if tags:
+            out[r["path"]] = list(dict.fromkeys(tags))
+    return out
+
+
+def cmd_auto(dry: bool) -> None:
+    vocab = ts.vocabulary()
+    files = corpus.load()
+    rows, meta = ts.load(), ts.meta_tags()
+    mach = machine_tags(vocab)
+    live = {f["path"] for f in files}
+    changed = mine = 0
+    for f in files:
+        p = f["path"]
+        if meta.get(p) or any(s == "me" for s, _ in rows.get(p, {}).values()):
+            mine += 1
+            continue
+        before = dict(rows.get(p, {}))
+        ts.set_tags(p, ts.auto_tags(f, vocab), "claude", rows, vocab)
+        ts.set_tags(p, mach.get(p, []), "machine", rows, vocab)
+        changed += rows.get(p, {}) != before
+    stale = [p for p in rows if p not in live and not any(s == "me" for s, _ in rows[p].values())]
+    for p in stale:  # files that are gone or no longer in the corpus (your own tags always stay)
+        rows.pop(p)
+    if not dry:
+        ts.save(rows)
+    print(f"{len(files)} files: {changed} updated, {mine} keep your tags, {len(stale)} removed"
+          + (" (dry run: nothing written)" if dry else ""))
+    stats(files, ts.effective(rows, meta, vocab), vocab)
+
+
+def stats(files=None, eff=None, vocab=None) -> None:
+    vocab = vocab or ts.vocabulary()
+    files = files if files is not None else corpus.load(refresh=False)
+    eff = eff if eff is not None else ts.effective(vocab=vocab)
+    paths = {f["path"]: f for f in files}
+    tagged = [p for p in paths if eff.get(p)]
+    by_src = collections.Counter(s for p in paths for s in eff.get(p, {}).values())
+    deg = collections.Counter(t for p in paths for t in eff.get(p, {}))
+    print(f"\n{B}Files{X}  {len(tagged)}/{len(paths)} tagged ({100 * len(tagged) // max(1, len(paths))}%)   "
+          f"edges by source: " + ", ".join(f"{k} {v}" for k, v in by_src.most_common()))
+    kinds = collections.Counter(f["kind"] for f in files)
+    kt = collections.Counter(f["kind"] for f in files if eff.get(f["path"]))
+    print("       by kind: " + "  ".join(f"{k} {kt[k]}/{n}" for k, n in kinds.most_common()))
+    single = [t for t, n in deg.items() if n == 1]
+    methods = [t for t in deg if ts.kind_of(t, vocab) == "method"]
+    print(f"{B}Tags{X}   {len(deg)} in use, {len(single)} on one file only, {len(methods)} methods")
+    buckets = collections.Counter(min(n, 999).bit_length() for n in deg.values())
+    print("       degree: " + "  ".join(f"{2 ** (b - 1)}-{2 ** b - 1}:{c}" for b, c in sorted(buckets.items())))
+    print("       top: " + ", ".join(f"{t} {n}" for t, n in deg.most_common(18)))
+    com = collections.defaultdict(lambda: [0, 0])
+    for f in files:
+        com[f["community_label"]][0] += 1
+        com[f["community_label"]][1] += bool(eff.get(f["path"]))
+    low = sorted(((c, t, n) for c, (n, t) in com.items()), key=lambda x: x[1] / x[2])[:10]
+    print(f"{B}Least tagged communities{X}: " + ", ".join(f"{c} {t}/{n}" for c, t, n in low))
+
+
+def cmd_show(path: str) -> None:
+    p = str(Path(path).expanduser().resolve())
+    vocab = ts.vocabulary()
+    eff = ts.effective(vocab=vocab).get(p, {})
+    if not eff:
+        print("no tags")
+    for t, s in sorted(eff.items()):
+        k = ts.kind_of(t, vocab)
+        print(f"{t:<32} {s:<8} {k}")
+
+
+def cmd_set(path: str, tags: str) -> None:
+    p = str(Path(path).expanduser().resolve())
+    ts.set_tags(p, [t for t in tags.split(",") if t.strip()], "me")
+    cmd_show(p)
+
+
+# ------------------------------------------------------------ review (your pass)
+def fzf(items: list[str], prompt: str, header: str = "", multi: bool = False) -> list[str] | None:
+    args = ["fzf", "--height=~60%", "--layout=reverse", "--border=rounded", "--info=inline-right",
+            f"--prompt={prompt} > ", "--no-sort", "--cycle"]
+    if header:
+        args.append(f"--header={header}")
+    if multi:
+        args += ["--multi", "--bind=tab:toggle+down", "--marker=+ "]
+    r = subprocess.run(args, input="\n".join(items), stdout=subprocess.PIPE, text=True)
+    if r.returncode == 130:
+        return None
+    return [l for l in r.stdout.splitlines() if l] if r.returncode == 0 else []
+
+
+def cmd_review(community: str | None) -> None:
+    import readline  # noqa: F401
+    vocab = ts.vocabulary()
+    files = corpus.load(refresh=False)
+    if community:
+        files = [f for f in files if community.lower() in (f["community"], f["community_label"].lower())]
+    rows = ts.load()
+    meta = ts.meta_tags()
+    eff = ts.effective(rows, meta, vocab)
+    todo = [f for f in files if "me" not in eff.get(f["path"], {}).values()]
+    todo.sort(key=lambda f: (not eff.get(f["path"]), f["community"], f["path"]))
+    deg = collections.Counter(t for tags in eff.values() for t in tags)
+    known = sorted(set(vocab) | set(deg), key=lambda t: (-deg[t], t))
+    done = 0
+    print(f"{len(todo)} files without your tags{(' in ' + community) if community else ''} "
+          f"(of {len(files)}). Each one you keep or edit becomes yours (source: me).")
+    for n, f in enumerate(todo, 1):
+        p = f["path"]
+        cur = eff.get(p, {})
+        rel = p.replace(f["community_root"] + "/", "")
+        while True:
+            print(f"\n{D}── {n}/{len(todo)} · {f['community_label']} · {f['kind']} ──{X}\n  {B}{f['title'][:90]}{X}\n  {D}{rel}{X}")
+            for h in f["heads"][:6]:
+                print(f"  {D}│{X} {h[:90]}")
+            print("  tags: " + (", ".join(f"{t} {D}({s}){X}" for t, s in sorted(cur.items())) or f"{Y}none{X}"))
+            pick = fzf(["keep   these tags are right: make them mine", "edit   remove / add tags",
+                        "open   look at the file first", "skip   next file", "quit"], "action",
+                       header=f"{Path(p).name}")
+            act = (pick or ["quit"])[0].split()[0]
+            if act == "quit":
+                print(f"\n{done} files reviewed. `notes-tag review{(' ' + community) if community else ''}` continues.")
+                return
+            if act == "skip":
+                break
+            if act == "open":
+                if p.endswith(".pdf"):
+                    subprocess.Popen(["pdf-open", p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    subprocess.run(["nvim", p])
+                continue
+            tags = list(cur)
+            if act == "edit":
+                if tags:
+                    drop = fzf(tags, "remove", header="Tab marks tags to REMOVE, Enter applies (none: keep all)",
+                               multi=True)
+                    if drop is None:
+                        continue
+                    tags = [t for t in tags if t not in drop]
+                add = fzf([f"{'m' if ts.kind_of(t, vocab) == 'method' else ' '}  {t}" for t in known if t not in tags],
+                          "add", header="Tab marks tags to ADD (m = method), Enter applies", multi=True)
+                if add is None:
+                    continue
+                tags += [a[3:] for a in add]
+                new = input("New tags, comma separated (Enter: none): ")
+                tags += [t.strip() for t in new.split(",") if t.strip()]
+            if not tags:
+                print(f"{Y}No tags left: skipped (nothing activates this file).{X}")
+                break
+            ts.set_tags(p, tags, "me", rows, vocab)
+            ts.save(rows)
+            done += 1
+            print(f"{G}✓ {', '.join(rows[p])}{X}")
+            break
+    print(f"\n{done} files reviewed. Nothing left here.")
+
+
+# ------------------------------------------------------------ export (for network analysis)
+def cmd_export(out_dir: str | None) -> None:
+    vocab = ts.vocabulary()
+    files = corpus.load(refresh=False)
+    eff = ts.effective(vocab=vocab)
+    rows = ts.load()
+    out = Path(out_dir).expanduser() if out_dir else ts.NOTES / "_map" / "network"
+    out.mkdir(parents=True, exist_ok=True)
+    deg = collections.Counter(t for f in files for t in eff.get(f["path"], {}))
+    days = ts.journal_days()
+    for _, tags in days:
+        deg.update(tags)
+    com = {}
+    with open(out / "nodes.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "type", "label", "path", "community", "file_kind", "tag_kind", "degree"])
+        for f in files:
+            com.setdefault(f["community"], [f["community_label"], f["community_kind"], f["community_root"], 0])
+            com[f["community"]][3] += 1
+            w.writerow([f"file:{ts.tilde(f['path'])}", "file", f["title"], ts.tilde(f["path"]), f["community"],
+                        f["kind"], "", len(eff.get(f["path"], {}))])
+        for t, n in sorted(deg.items()):
+            w.writerow([f"tag:{t}", "tag", t, "", "", "", ts.kind_of(t, vocab) or "free", n])
+        for d, tags in days:
+            w.writerow([f"day:{d}", "day", d, "", "", "", "", len(tags)])
+    with open(out / "edges.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["file", "tag", "source", "date"])
+        for f in files:
+            for t, s in sorted(eff.get(f["path"], {}).items()):
+                date = rows.get(f["path"], {}).get(t, ("", ""))[1]
+                w.writerow([f"file:{ts.tilde(f['path'])}", f"tag:{t}", s, date])
+    with open(out / "journal.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["day", "tag"])
+        for d, tags in days:
+            for t in tags:
+                w.writerow([f"day:{d}", f"tag:{t}"])
+    with open(out / "communities.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["community", "label", "kind", "root", "files"])
+        for slug, (label, kind, root, n) in sorted(com.items()):
+            w.writerow([slug, label, kind, ts.tilde(root), n])
+    # GraphML: one bipartite graph (files and days on one side, tags on the other)
+    keys = [("type", "node", "string"), ("label", "node", "string"), ("community", "node", "string"),
+            ("file_kind", "node", "string"), ("tag_kind", "node", "string"), ("bipartite", "node", "int"),
+            ("source", "edge", "string"), ("layer", "edge", "string")]
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">']
+    lines += [f'  <key id="{k}" for="{f}" attr.name="{k}" attr.type="{t}"/>' for k, f, t in keys]
+    lines.append('  <graph id="notes" edgedefault="undirected">')
+
+    def node(i, **a):
+        data = "".join(f'<data key="{k}">{escape(str(v))}</data>' for k, v in a.items() if v != "")
+        lines.append(f"    <node id={quoteattr(i)}>{data}</node>")
+
+    for f in files:
+        node(f"file:{ts.tilde(f['path'])}", type="file", label=f["title"], community=f["community"],
+             file_kind=f["kind"], bipartite=0)
+    for t in sorted(deg):
+        node(f"tag:{t}", type="tag", label=t, tag_kind=ts.kind_of(t, vocab) or "free", bipartite=1)
+    for d, _ in days:
+        node(f"day:{d}", type="day", label=d, bipartite=0)
+    e = 0
+    for f in files:
+        for t, s in sorted(eff.get(f["path"], {}).items()):
+            lines.append(f'    <edge id="e{e}" source={quoteattr("file:" + ts.tilde(f["path"]))} '
+                         f'target={quoteattr("tag:" + t)}><data key="source">{s}</data>'
+                         f'<data key="layer">knowledge</data></edge>')
+            e += 1
+    for d, tags in days:
+        for t in tags:
+            lines.append(f'    <edge id="e{e}" source={quoteattr("day:" + d)} target={quoteattr("tag:" + t)}>'
+                         f'<data key="source">me</data><data key="layer">journal</data></edge>')
+            e += 1
+    lines += ["  </graph>", "</graphml>"]
+    (out / "network.graphml").write_text("\n".join(lines) + "\n")
+    print(f"{ts.tilde(out)}: {len(files)} files, {len(deg)} tags, {len(days)} days, {e} edges "
+          f"(nodes.csv, edges.csv, journal.csv, communities.csv, network.graphml)")
+
+
+def main() -> None:
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return
+    cmd, rest = a[0], a[1:]
+    if cmd == "auto":
+        cmd_auto("--dry" in rest)
+    elif cmd == "stats":
+        stats()
+    elif cmd == "show" and rest:
+        cmd_show(rest[0])
+    elif cmd == "set" and len(rest) == 2:
+        cmd_set(rest[0], rest[1])
+    elif cmd == "review":
+        cmd_review(rest[0] if rest else None)
+    elif cmd == "export":
+        cmd_export(rest[0] if rest else None)
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()

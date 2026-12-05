@@ -36,6 +36,9 @@ import sys
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import notesys  # noqa: E402  communities, templates (~/notes/<community>/index.norg)
+
 # ------------------------------------------------------------------ config
 def load_config() -> dict[str, str]:
     """~/.config/projnotes/config: `key = value` lines, `#` comments; ~ and $VARS expand."""
@@ -139,14 +142,20 @@ def _meta(note: Path, key: str) -> str:
     return m.group(1).strip() if m else ""
 
 def reading_notes() -> list[Path]:
-    return sorted(p for p in READING.glob("*.norg") if p.name != "index.norg")
+    """Reading notes outside communities (~/notes/reading) and inside them (~/notes/<community>/readings)."""
+    loose = [p for p in READING.glob("*.norg") if p.name != "index.norg"]
+    return sorted(loose + list(NOTES.glob("*/readings/*.norg")))
 
 def reading_note_for(pdf: Path) -> Path:
-    """Find the reading note whose `source:` is this PDF, else pick a free name."""
+    """Find the reading note whose `source:` is this PDF, else pick a free name:
+    in the readings/ of the community that owns the PDF, else in ~/notes/reading."""
     src = tilde(pdf)
     for note in reading_notes():
         if _meta(note, "source") == src:
             return note
+    community = notesys.community_for(pdf)
+    if community:
+        return notesys.unique(community.folder / "readings" / f"{notesys.slugify(pdf.stem)}.norg")
     note = READING / f"{pdf.stem}.norg"
     if note.exists() or note.name == "index.norg":   # same name, different PDF
         note = READING / f"{pdf.stem}-{hashlib.sha1(src.encode()).hexdigest()[:6]}.norg"
@@ -184,6 +193,16 @@ def ensure_note(pdf: Path) -> Path:
     note.parent.mkdir(parents=True, exist_ok=True)
     meta  = papis_meta(pdf)
     today = dt.date.today().isoformat()
+    community = notesys.community_for(pdf) if root is None else None
+    if community and note.is_relative_to(community.folder):  # a community reading card
+        title = meta.get("title", pdf.stem)
+        note.write_text(notesys.fill("reading", title=title, community=community.slug, pdf=tilde(pdf),
+                                     citekey=meta.get("citekey", note.stem), tags="",
+                                     authors=meta.get("authors", "")))
+        rel = note.relative_to(community.folder).with_suffix("")
+        notesys.append_to_section(community.file, "Readings", f"- {{:{rel}:}}[{title}]")
+        log(f"created {note}")
+        return note
     note.write_text(TEMPLATE.read_text().format(
         title=meta.get("title", pdf.stem),
         authors=meta.get("authors", "(unknown)"),
@@ -205,10 +224,12 @@ def clean_selection(text: str) -> str:
     return re.sub(r"\s{2,}", " ", text).strip()
 
 def append_quote(note: Path, text: str, page: int) -> None:
-    """Append at the end of the `* Quotes` section, so quotes stay in reading order."""
+    """Append at the end of the `* Highlights` (community cards) or `* Quotes` section,
+    so quotes stay in reading order."""
     body  = note.read_text()
     block = f"  > {text}\n  -- p. {page}\n"
-    head = re.search(r"^\* Quotes[^\n]*\n", body, flags=re.M)
+    head = (re.search(r"^\* Highlights[^\n]*\n", body, flags=re.M)
+            or re.search(r"^\* Quotes[^\n]*\n", body, flags=re.M))
     if head is None:
         note.write_text(body.rstrip() + "\n\n* Quotes\n" + block + "\n")
         return
@@ -258,7 +279,7 @@ def sync_index(root: Path) -> Path:
 def sync_reading() -> Path:
     """Rewrite `* Reading` in ~/notes/reading/index.norg, grouped by PDF folder."""
     groups: dict[str, list[str]] = {}
-    for note in reading_notes():
+    for note in (n for n in reading_notes() if n.parent == READING):  # community readings are listed in their community
         src = _meta(note, "source")
         folder = tilde(Path(src).expanduser().parent) if src else "(unknown source)"
         line = _entry(note.stem, note, src)
@@ -337,7 +358,8 @@ def new_inbox_note(with_selection: bool) -> tuple[Path, int]:
         f"title: {note.stem}",
         f"authors: [{AUTHOR}]",
         "categories: []",
-        "type: fleeting",
+        "type: capture",
+        "author: me",
         f"created: {today}",
         f"updated: {today}",
     ]

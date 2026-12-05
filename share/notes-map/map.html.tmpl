@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Notes map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+/* The exam-session look (a pocket copy of the course notes): white sheet, ink
+   rules, one rust accent, drafting corners; EB Garamond text, Plex Mono labels.
+   Tags carry the accent: they are what organizes the notes. */
+:root {
+  --paper: #ffffff; --sheet: #f7f4ee; --ink: #1f1d1a; --ink-2: #4b463e; --ink-3: #6f6a61;
+  --rule: #e4ddcf; --rule-2: #c9c0ad; --rust: #b4442b; --rust-ink: #8f3521; --rust-wash: rgba(180, 68, 43, .08);
+  --on-rust: #ffffff; --ok: #3d6e45; --warn: #8a5f0c; --bad: #a8322c;
+  --c1: #3b5f8a; --c2: #5b7a2e; --c3: #7d4a86; --c4: #2f7a78; --c5: #9a6c17; --c6: #8a4b3a; --c7: #55606d; --c8: #a23d5c;
+  --serif: 'EB Garamond', Georgia, 'Times New Roman', serif;
+  --mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #161412; --sheet: #201d1a; --ink: #ece6dc; --ink-2: #c6beb1; --ink-3: #978f83;
+    --rule: #332f29; --rule-2: #4b453c; --rust: #e2825f; --rust-ink: #f2a386; --rust-wash: rgba(226, 130, 95, .12);
+    --on-rust: #1b1210; --ok: #8fc195; --warn: #e2b55c; --bad: #f2837a;
+    --c1: #8eb0dc; --c2: #a9c672; --c3: #c79ad0; --c4: #73c4c0; --c5: #ddb45e; --c6: #d6957f; --c7: #a8b2bf; --c8: #e389a6;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #161412; --sheet: #201d1a; --ink: #ece6dc; --ink-2: #c6beb1; --ink-3: #978f83;
+  --rule: #332f29; --rule-2: #4b453c; --rust: #e2825f; --rust-ink: #f2a386; --rust-wash: rgba(226, 130, 95, .12);
+  --on-rust: #1b1210; --ok: #8fc195; --warn: #e2b55c; --bad: #f2837a;
+  --c1: #8eb0dc; --c2: #a9c672; --c3: #c79ad0; --c4: #73c4c0; --c5: #ddb45e; --c6: #d6957f; --c7: #a8b2bf; --c8: #e389a6;
+  color-scheme: dark;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--paper); color: var(--ink); font-family: var(--serif); font-size: 17px; line-height: 1.45; -webkit-text-size-adjust: 100%; }
+:focus-visible { outline: 2px solid var(--rust); outline-offset: 2px; }
+button, input { font: inherit; color: inherit; }
+
+#app { display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: auto auto minmax(0, 1fr); height: 100vh; }
+header.top { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 16px 9px; border-bottom: 1px solid var(--rule); }
+.brand { font-size: 21px; font-weight: 600; white-space: nowrap; }
+.brand small, .label { font-family: var(--mono); font-size: 11px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); }
+.brand small { margin-left: 6px; }
+.sync { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); text-align: right; min-width: 0; font-variant-numeric: tabular-nums; }
+.sync b { color: var(--rust); font-weight: 600; }
+
+.controls { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-bottom: 1px solid var(--rule); }
+.controls input[type=search] { flex: 1 1 220px; max-width: 340px; min-height: 38px; padding: 6px 10px; font: 16px/1.3 var(--serif); background: var(--paper); border: 1.5px solid var(--rule-2); border-radius: 2px; }
+.seg { display: flex; border: 1.5px solid var(--ink); border-radius: 2px; }
+.seg button { appearance: none; border: 0; background: none; min-height: 34px; padding: 6px 11px; font: 500 12px/1 var(--mono); color: var(--ink-2); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--rule-2); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+
+.stage { position: relative; min-height: 0; margin: 14px; background: var(--sheet); overflow: hidden; }
+.corners::before, .corners::after { content: ""; position: absolute; width: 13px; height: 13px; border-color: var(--rust); border-style: solid; pointer-events: none; z-index: 2; }
+.corners::before { top: 0; left: 0; border-width: 1.5px 0 0 1.5px; }
+.corners::after { right: 0; bottom: 0; border-width: 0 1.5px 1.5px 0; }
+#graph { position: absolute; inset: 0; }
+.stage .hint { position: absolute; left: 14px; bottom: 10px; z-index: 2; font-family: var(--mono); font-size: 11px; color: var(--ink-3); pointer-events: none; }
+
+aside { border-left: 1px solid var(--rule); overflow: auto; padding: 14px 16px 24px; display: grid; gap: 22px; align-content: start; }
+section { display: grid; gap: 8px; min-width: 0; }
+.h2row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; border-bottom: 1.5px solid var(--ink); padding-bottom: 4px; }
+.h2row h2 { font-size: 19px; font-weight: 600; line-height: 1.2; margin: 0; }
+.h2row .sum { font-family: var(--mono); font-size: 12px; color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lede { margin: 0; color: var(--ink-2); font-size: 16px; }
+.foot { margin: 0; font-size: 15px; color: var(--ink-3); font-style: italic; }
+
+.sel-title { font-size: 21px; font-weight: 600; line-height: 1.2; margin: 0; overflow-wrap: anywhere; }
+.sel-sub { font-size: 15px; font-style: italic; color: var(--ink-2); margin: 0; }
+.meta { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.meta b { font-weight: 500; color: var(--ink-2); }
+.notice { margin: 0; padding: 8px 10px; border-left: 3px solid var(--bad); background: var(--sheet); font-size: 15px; color: var(--ink-2); }
+
+.code { display: inline-flex; align-items: center; gap: 5px; font: 600 12px/1.2 var(--mono); letter-spacing: .03em; color: var(--cc, var(--ink)); white-space: nowrap; }
+.code::before { content: ""; width: 8px; height: 8px; background: var(--cc, var(--ink)); flex: none; }
+
+.tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.tag { appearance: none; border: 1px solid var(--rule-2); border-radius: 2px; background: var(--paper); color: var(--ink-2); font: 500 12px/1 var(--mono); padding: 5px 7px; cursor: pointer; white-space: nowrap; }
+.tag small { color: var(--ink-3); margin-left: 4px; font-size: 10.5px; }
+.tag:hover { border-color: var(--rust); color: var(--rust-ink); }
+.tag[aria-pressed="true"] { background: var(--rust); border-color: var(--rust); color: var(--on-rust); }
+.tag[aria-pressed="true"] small { color: var(--on-rust); }
+
+ul.rows { list-style: none; margin: 0; padding: 0; }
+ul.rows > li { border-bottom: 1px solid var(--rule); }
+ul.rows button { appearance: none; border: 0; background: none; width: 100%; text-align: left; padding: 7px 0; cursor: pointer; display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; }
+ul.rows button:hover .t { color: var(--rust-ink); }
+ul.rows .sw { width: 8px; height: 8px; background: var(--cc, var(--ink-3)); align-self: center; }
+ul.rows .t { font-size: 16px; overflow-wrap: anywhere; }
+ul.rows .k { font-family: var(--mono); font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+
+.legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+.lg { display: flex; align-items: center; gap: 7px; font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); min-width: 0; }
+.lg svg { width: 12px; height: 12px; flex: none; overflow: visible; }
+
+@media (max-width: 760px) {
+  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 62vh auto; height: auto; }
+  .stage { margin: 10px 16px; }
+  aside { border-left: 0; border-top: 1px solid var(--rule); }
+  header.top { flex-wrap: wrap; }
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand">Notes map <small>tags · communities · sources</small></div>
+    <div class="sync" id="stats"></div>
+  </header>
+  <div class="controls">
+    <input id="q" type="search" placeholder="Search a title or path" aria-label="Search">
+    <div class="seg" id="color" role="group" aria-label="Color by">
+      <button data-v="community" aria-pressed="true">by community</button>
+      <button data-v="kind" aria-pressed="false">by kind</button>
+      <button data-v="tagged" aria-pressed="false">tagged?</button>
+    </div>
+    <div class="seg" id="layers" role="group" aria-label="Show">
+      <button data-v="folders" aria-pressed="true" title="Off: no community skeleton, only files and the tags that activate them">folders</button>
+      <button data-v="files" aria-pressed="true">notes</button>
+      <button data-v="code" aria-pressed="true">code</button>
+      <button data-v="pdf" aria-pressed="true">PDFs</button>
+      <button data-v="tags" aria-pressed="true">tags</button>
+      <button data-v="archived" aria-pressed="true">archived</button>
+      <button data-v="journal" aria-pressed="false">journal</button>
+    </div>
+  </div>
+  <div class="stage corners"><div id="graph"></div><div class="hint">click a node · click a tag to light up what it activates · esc clears</div></div>
+  <aside>
+    <section>
+      <div class="h2row"><h2>Selected</h2><span class="sum" id="sel-sum"></span></div>
+      <div id="detail"><p class="foot">Nothing selected. Click a community, a file or a tag.</p></div>
+    </section>
+    <section>
+      <div class="h2row"><h2>Tags</h2><span class="sum" id="tag-sum"></span></div>
+      <div class="tags" id="tags"></div>
+      <p class="foot" id="tag-foot"></p>
+    </section>
+    <section>
+      <div class="h2row"><h2>Legend</h2><span class="sum" id="legend-sum"></span></div>
+      <div class="legend" id="legend"></div>
+    </section>
+  </aside>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/force-graph@1.52.0/dist/force-graph.min.js"></script>
+<script>
+const G = /*GRAPH*/;
+const KIND_NAME = {community:'community', group:'folder', note:'note', chapter:'chapter', markdown:'markdown', latex:'LaTeX', notebook:'notebook', code:'code', pdf:'PDF', tag:'tag', day:'journal day'};
+const KIND_C = {note:'--c2', chapter:'--c4', markdown:'--c7', latex:'--c1', notebook:'--c5', code:'--c3', pdf:'--c6', day:'--rust-ink', group:'--rule-2'};
+const isFile = n => ['note','chapter','markdown','latex','notebook','code','pdf'].includes(n.kind);
+const SQUARE = ['chapter','markdown','latex','notebook'];
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const rgba = (v, a) => { const h = css(v).replace('#', ''); if (h.length !== 6) return css(v);
+  const n = parseInt(h, 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+
+const byId = new Map(G.nodes.map(n => [n.id, n]));
+const links = G.edges.map(e => ({source: e.source, target: e.target, kind: e.kind}));
+const nbrs = new Map(G.nodes.map(n => [n.id, new Set()]));
+G.edges.forEach(e => { nbrs.get(e.source)?.add(e.target); nbrs.get(e.target)?.add(e.source); });
+const communityCount = {};
+G.nodes.forEach(n => { if (isFile(n) && n.community) communityCount[n.community] = (communityCount[n.community] || 0) + 1; });
+const communityVar = n => (n.kind === 'community' ? n.cc : byId.get(n.community)?.cc) || '--ink-3';
+
+const opt = {folders: true, files: true, code: true, pdf: true, tags: true, archived: true, journal: false, color: 'community'};
+let hi = new Set(), sel = null, hover = null, activeTag = null;
+
+function size(n){
+  if (n.kind === 'community') return 5 + Math.sqrt(communityCount[n.id] || 1) * 0.9;
+  if (n.kind === 'group') return 2.2 + Math.sqrt(n.n || 1) * 0.45;
+  if (n.kind === 'tag') return 3.2 + Math.sqrt(n.n || 1);
+  if (n.kind === 'day') return 2.4;
+  return n.kind === 'pdf' ? 2.3 : 2;
+}
+function colorVar(n){
+  if (n.kind === 'tag') return n.tag_kind === 'method' ? '--rust' : '--rust-ink';
+  if (n.kind === 'day') return '--rust-ink';
+  if (opt.color === 'tagged'){
+    if (n.unfiled) return '--bad';
+    if (!isFile(n)) return '--rule-2';
+    return (n.tags && n.tags.length) ? '--ok' : '--rule-2';
+  }
+  if (n.unfiled) return '--bad';
+  if (opt.color === 'kind') return n.kind === 'community' ? communityVar(n) : (KIND_C[n.kind] || '--ink-3');
+  return n.kind === 'group' ? '--rule-2' : communityVar(n);
+}
+function visible(n){
+  if (n.kind === 'tag') return opt.tags;
+  if (n.kind === 'day') return opt.journal && opt.tags;
+  if (n.unfiled) return opt.folders;
+  if (n.kind === 'community' || n.kind === 'group') return opt.folders && !(n.status === 'archived' && !opt.archived);
+  if (n.status === 'archived' && !opt.archived) return false;
+  if (n.kind === 'pdf') return opt.pdf && (opt.folders || (n.tags || []).length > 0);
+  if (n.kind === 'code') return opt.code && (opt.folders || (n.tags || []).length > 0);
+  if (isFile(n)) return opt.files && (opt.folders || (n.tags || []).length > 0);
+  return true;
+}
+function data(){
+  const nodes = G.nodes.filter(visible);
+  const ok = new Set(nodes.map(n => n.id));
+  const id = x => typeof x === 'object' ? x.id : x;
+  const ls = links.filter(l => ok.has(id(l.source)) && ok.has(id(l.target)));
+  const used = new Set(); ls.forEach(l => { used.add(id(l.source)); used.add(id(l.target)); });
+  return {nodes: nodes.filter(n => n.kind !== 'tag' || used.has(n.id)), links: ls};
+}
+
+function shape(ctx, n, r){
+  ctx.beginPath();
+  if (n.kind === 'tag'){ ctx.moveTo(n.x, n.y - r); ctx.lineTo(n.x + r, n.y); ctx.lineTo(n.x, n.y + r); ctx.lineTo(n.x - r, n.y); ctx.closePath(); }
+  else if (SQUARE.includes(n.kind)) ctx.rect(n.x - r * .85, n.y - r * .85, r * 1.7, r * 1.7);
+  else if (n.kind === 'code'){ ctx.moveTo(n.x, n.y - r * 1.1); ctx.lineTo(n.x + r, n.y + r * .8); ctx.lineTo(n.x - r, n.y + r * .8); ctx.closePath(); }
+  else ctx.arc(n.x, n.y, r, 0, 2 * Math.PI);
+}
+
+const el = document.getElementById('graph');
+const graph = new ForceGraph(el)
+  .backgroundColor('rgba(0,0,0,0)')
+  .nodeId('id')
+  .nodeLabel(n => `<span style="font:13px var(--serif)">${esc(n.label)}</span> <span style="font:11px var(--mono);opacity:.7">${KIND_NAME[n.kind]}${n.unfiled ? ' · to file' : ''}</span>`)
+  .nodeVal(n => size(n))
+  .autoPauseRedraw(false)
+  .warmupTicks(40)
+  .cooldownTicks(260)
+  .linkColor(l => {
+    const dim = hi.size && !(hi.has(l.source.id) && hi.has(l.target.id));
+    if (dim) return rgba('--ink-3', 0.03);
+    if (l.kind === 'tag') return rgba('--rust', hi.size ? 0.8 : (opt.folders ? 0.38 : 0.22));
+    if (l.kind === 'day') return rgba('--rust-ink', hi.size ? 0.7 : 0.25);
+    if (l.kind === 'link') return css('--ink-2');
+    return rgba('--ink-3', 0.22);
+  })
+  .linkWidth(l => l.kind === 'link' ? 1.4 : l.kind === 'tag' ? 0.8 : 0.5)
+  .linkLineDash(l => (l.kind === 'tag' && opt.folders) || l.kind === 'day' ? [3, 2] : null)
+  .nodeCanvasObject((n, ctx, scale) => {
+    const r = size(n);
+    const dim = hi.size && !hi.has(n.id);
+    const faded = (n.status === 'archived' || n.nohub) && n.kind !== 'tag';
+    ctx.globalAlpha = dim ? 0.07 : faded ? 0.45 : 1;
+    const c = css(colorVar(n));
+    shape(ctx, n, r);
+    if (n.kind === 'pdf' && opt.color !== 'tagged' && !n.unfiled){
+      ctx.fillStyle = css('--sheet'); ctx.fill(); ctx.lineWidth = Math.max(1.2, 1.6 / scale); ctx.strokeStyle = c; ctx.stroke();
+    } else { ctx.fillStyle = c; ctx.fill(); }
+    if (n.nohub){ ctx.setLineDash([2 / scale, 2 / scale]); ctx.lineWidth = 1.4 / scale; ctx.strokeStyle = css('--ink-2'); shape(ctx, n, r + 1.5 / scale); ctx.stroke(); ctx.setLineDash([]); }
+    if (n.unfiled){ ctx.lineWidth = 2 / scale; ctx.strokeStyle = css('--bad'); shape(ctx, n, r + 1.5 / scale); ctx.stroke(); }
+    if (sel === n || hover === n){ ctx.lineWidth = 2.2 / scale; ctx.strokeStyle = css('--ink'); shape(ctx, n, r + 2.5 / scale); ctx.stroke(); }
+    const label = n.kind === 'community' || sel === n || hover === n
+      || (n.kind === 'tag' && (scale > 1.3 || (hi.size && hi.has(n.id))))
+      || (n.kind === 'group' && scale > 2.2)
+      || (isFile(n) && (scale > 6 || (hi.size && hi.size < 40 && hi.has(n.id))));
+    if (label && !dim){
+      const isTag = n.kind === 'tag', isHub = n.kind === 'community';
+      const fs = (isHub ? 15 : isTag ? 10.5 : 12) / scale;
+      ctx.font = isTag || n.kind === 'group' ? `500 ${fs}px 'IBM Plex Mono', monospace` : `${isHub ? 600 : 400} ${fs}px 'EB Garamond', Georgia, serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      const t = n.label.length > 48 ? n.label.slice(0, 46) + '…' : n.label;
+      const y = n.y + r + 2.5 / scale;
+      ctx.lineWidth = 3 / scale; ctx.strokeStyle = css('--sheet'); ctx.strokeText(t, n.x, y);
+      ctx.fillStyle = isTag ? css('--rust-ink') : css('--ink'); ctx.fillText(t, n.x, y);
+    }
+    ctx.globalAlpha = 1;
+  })
+  .nodePointerAreaPaint((n, c, ctx) => { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(n.x, n.y, size(n) + 1.5, 0, 2 * Math.PI); ctx.fill(); })
+  .onNodeHover(n => { hover = n || null; el.style.cursor = n ? 'pointer' : ''; })
+  .onNodeClick(n => select(n, true))
+  .onBackgroundClick(() => clear());
+
+graph.d3Force('charge').strength(n => n.kind === 'community' ? -260 : n.kind === 'group' ? -70 : n.kind === 'tag' ? -90 : -14).distanceMax(400);
+graph.d3Force('link')
+  .distance(l => l.kind === 'tag' ? (opt.folders ? 80 : 30) : l.kind === 'day' ? 60 : l.kind === 'link' ? 50 : (l.target.kind === 'community' ? 34 : 14))
+  .strength(l => l.kind === 'tag' ? (opt.folders ? 0.04 : 0.5) : l.kind === 'day' ? 0.05 : l.kind === 'link' ? 0.3 : 0.9);
+
+function resize(){ graph.width(el.clientWidth).height(el.clientHeight); }
+new ResizeObserver(resize).observe(el);
+resize();
+let fitted = false;
+graph.onEngineStop(() => { if (!fitted){ fitted = true; graph.zoomToFit(500, 30); } });
+graph.graphData(data());
+
+function setTagButtons(){ document.querySelectorAll('#tags .tag').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tag === activeTag))); }
+function clear(){
+  hi = new Set(); sel = null; activeTag = null; setTagButtons();
+  document.getElementById('q').value = ''; document.getElementById('sel-sum').textContent = '';
+  document.getElementById('detail').innerHTML = '<p class="foot">Nothing selected. Click a community, a file or a tag.</p>';
+}
+
+function rowFor(m){
+  const kind = m.kind === 'community' ? (m.nohub ? 'folder' : 'community') : KIND_NAME[m.kind];
+  return `<li><button data-id="${esc(m.id)}" style="--cc:var(${colorVar(m)})"><span class="sw"></span><span class="t">${esc(m.label)}</span><span class="k">${kind}</span></button></li>`;
+}
+
+function select(n, center){
+  sel = n;
+  activeTag = n.kind === 'tag' ? n.label.slice(1) : null; setTagButtons();
+  hi = new Set([n.id, ...nbrs.get(n.id)]);
+  if (n.kind === 'community' || n.kind === 'group'){
+    const stack = [n.id];
+    while (stack.length){ const x = stack.pop(); for (const y of nbrs.get(x)){ const m = byId.get(y);
+      if (m && !hi.has(y) && m.kind !== 'community' && m.kind !== 'tag'){ hi.add(y); stack.push(y); } } }
+  }
+  if (center && n.x !== undefined){
+    if (hi.size > 1){ graph.zoomToFit(600, 70, m => hi.has(m.id)); setTimeout(() => { if (graph.zoom() > 5) graph.zoom(5, 300); }, 650); }
+    else { graph.centerAt(n.x, n.y, 600); graph.zoom(4, 600); }
+  }
+  const community = n.community ? byId.get(n.community) : null;
+  const meta = [];
+  let h = '';
+  if (n.kind === 'community'){
+    h += `<div class="code" style="--cc:var(${communityVar(n)})">${esc(n.label)}</div>`;
+    h += `<p class="sel-title">${esc(n.title || n.label)}</p>`;
+    meta.push(`<b>${esc(n.status)}</b> · ${communityCount[n.id] || 0} files · last change ${n.age} d ago`);
+  } else {
+    h += `<p class="sel-title">${esc(n.label)}</p>`;
+    if (n.kind === 'tag') h += `<p class="sel-sub">A tag: it activates ${n.n} files.</p>`;
+    else h += `<p class="sel-sub">${KIND_NAME[n.kind]}${n.type && isFile(n) ? ', ' + esc(n.type) : ''}${community ? ' in <span class="code" style="--cc:var(' + communityVar(n) + ')">' + esc(community.label) + '</span>' : ''}</p>`;
+  }
+  if (n.kind === 'group') meta.push(`${n.n} files`);
+  if (n.path) meta.push(esc(/^[~/]/.test(n.path) ? n.path : '~/' + n.path));
+  if (n.author) meta.push(`by ${esc(n.author)}`);
+  if (n.year || n.pages) meta.push([n.year, n.pages ? n.pages + ' pages' : ''].filter(Boolean).join(' · '));
+  if (n.arxiv) meta.push(`arXiv ${esc(n.arxiv)}`);
+  if (n.doi) meta.push(`doi ${esc(n.doi)}`);
+  h += meta.map(m => `<div class="meta">${m}</div>`).join('');
+  if (n.nohub) h += `<p class="notice">No community file yet: these files are grouped by folder. <code>:NoteNew community</code> makes one.</p>`;
+  if (n.unfiled) h += `<p class="notice">Waiting to be filed: Super+Alt+I.</p>`;
+  if (isFile(n)){
+    if (n.tags && n.tags.length)
+      h += `<div class="label" style="margin-top:6px">Tags</div><div class="tags">` + n.tags.map(t =>
+        `<button class="tag" data-tag="${esc(t)}">#${esc(t)}<small>${esc((n.tag_src || {})[t] || '')}</small></button>`).join('') + `</div>`;
+    else h += `<p class="foot">No tags yet: nothing activates it. ${n.kind === 'pdf' ? 'The file carries no keywords.' : 'Its meta block has no categories.'}</p>`;
+  }
+  const ns = [...nbrs.get(n.id)].map(i => byId.get(i)).filter(m => m && m.kind !== 'group');
+  if (ns.length) h += `<div class="label" style="margin-top:6px">Connected · ${ns.length}</div><ul class="rows">${ns.slice(0, 40).map(rowFor).join('')}</ul>`;
+  document.getElementById('detail').innerHTML = h;
+  document.getElementById('sel-sum').textContent = n.kind === 'community' && n.nohub ? 'folder' : KIND_NAME[n.kind];
+}
+document.getElementById('detail').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.id){ const m = byId.get(b.dataset.id); if (m) select(m, true); }
+  if (b.dataset.tag) selectTag(b.dataset.tag);
+});
+function selectTag(t){
+  const tn = byId.get('tag:' + t);
+  if (tn) return select(tn, true);
+  activeTag = t; setTagButtons(); sel = null;
+  hi = new Set(G.nodes.filter(n => (n.tags || []).includes(t)).map(n => n.id));
+}
+
+const SVG = {
+  circle: c => `<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="${c}"/></svg>`,
+  ring: c => `<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.6" fill="none" stroke="${c}" stroke-width="1.6"/></svg>`,
+  square: c => `<svg viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" fill="${c}"/></svg>`,
+  diamond: c => `<svg viewBox="0 0 12 12"><path d="M6 .5 11.5 6 6 11.5.5 6Z" fill="${c}"/></svg>`,
+  dashed: c => `<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.6" fill="none" stroke="${c}" stroke-width="1.4" stroke-dasharray="2 2"/></svg>`,
+  tri: c => `<svg viewBox="0 0 12 12"><path d="M6 .8 11.2 10.6H.8Z" fill="${c}"/></svg>`,
+};
+function legend(){
+  const v = x => `var(${x})`;
+  let items = [];
+  if (opt.color === 'community'){
+    items = G.nodes.filter(n => n.kind === 'community' && !n.nohub && n.id !== 'queue' && n.status === 'active' && /^--c/.test(n.cc || ''))
+      .map(n => [n.label, SVG.circle(v(n.cc))]);
+    items.push(['other active', SVG.circle(v('--ink-2'))], ['dormant, archived', SVG.circle(v('--ink-3'))]);
+  } else if (opt.color === 'kind'){
+    items = [['note', SVG.circle(v(KIND_C.note))], ['chapter', SVG.square(v(KIND_C.chapter))], ['markdown', SVG.square(v(KIND_C.markdown))],
+             ['LaTeX', SVG.square(v(KIND_C.latex))], ['notebook', SVG.square(v(KIND_C.notebook))], ['code', SVG.tri(v(KIND_C.code))],
+             ['PDF', SVG.ring(v(KIND_C.pdf))]];
+  } else {
+    items = [['tagged', SVG.circle(v('--ok'))], ['no tags', SVG.circle(v('--rule-2'))], ['to file', SVG.circle(v('--bad'))]];
+  }
+  items.push(['method tag', SVG.diamond(v('--rust'))], ['free tag', SVG.diamond(v('--rust-ink'))]);
+  if (opt.journal) items.push(['journal day', SVG.circle(v('--rust-ink'))]);
+  if (opt.color === 'community') items.push(['note', SVG.circle(v('--ink-3'))], ['chapter, notebook', SVG.square(v('--ink-3'))],
+                                             ['code', SVG.tri(v('--ink-3'))], ['PDF', SVG.ring(v('--ink-3'))]);
+  document.getElementById('legend').innerHTML = items.map(([l, s]) => `<div class="lg">${s}<span>${esc(l)}</span></div>`).join('');
+  document.getElementById('legend-sum').textContent = {community: 'by community', kind: 'by kind', tagged: 'tagged?'}[opt.color];
+}
+function tagList(){
+  const tc = Object.entries(G.tag_count).filter(([, c]) => c > 1).sort((a, b) => b[1] - a[1]);
+  const single = Object.values(G.tag_count).filter(c => c === 1).length;
+  document.getElementById('tags').innerHTML = tc.map(([t, c]) => `<button class="tag" data-tag="${esc(t)}" aria-pressed="false">#${esc(t)}<small>${c}</small></button>`).join('');
+  document.getElementById('tag-sum').textContent = `${tc.length} shared`;
+  document.getElementById('tag-foot').textContent = `${single} more tag${single === 1 ? '' : 's'} sit on one file only, so they connect nothing yet.`;
+}
+document.getElementById('tags').addEventListener('click', e => { const b = e.target.closest('button'); if (b) selectTag(b.dataset.tag); });
+
+const S = G.stats;
+document.getElementById('stats').innerHTML =
+  `<b>${S.communities}</b> communities · <b>${S.files}</b> files, <b>${S.tagged}</b> tagged · <b>${S.tags}</b> shared tags (<b>${S.methods}</b> methods) · <b>${S.unfiled}</b> to file<br>tags by ` + Object.entries(S.sources || {}).map(([k, v]) => `${esc(k)} ${v}`).join(', ') + ` · built ${esc(S.built)}`;
+
+document.getElementById('color').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  opt.color = b.dataset.v;
+  document.querySelectorAll('#color button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  legend();
+});
+document.getElementById('layers').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  opt[b.dataset.v] = !opt[b.dataset.v];
+  b.setAttribute('aria-pressed', String(opt[b.dataset.v]));
+  graph.graphData(data());
+  fitted = false;  // fit the new layout once it settles
+  if (b.dataset.v === 'folders' || b.dataset.v === 'journal'){ graph.d3ReheatSimulation(); legend(); }
+});
+const q = document.getElementById('q');
+q.addEventListener('input', () => {
+  const s = q.value.trim().toLowerCase(); sel = null; activeTag = null; setTagButtons();
+  hi = s.length < 2 ? new Set() : new Set(G.nodes.filter(n => (n.label + ' ' + (n.path || '')).toLowerCase().includes(s)).map(n => n.id));
+});
+q.addEventListener('keydown', e => { if (e.key === 'Enter'){ const n = G.nodes.find(n => hi.has(n.id) && visible(n)); if (n) select(n, true); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); });
+legend(); tagList();
+</script>
+</body>
+</html>

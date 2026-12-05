@@ -32,6 +32,14 @@ done
 [[ -n $pdf ]] || { echo "usage: pdf-open [--split] [--watch] [--page N] [--forward LINE TEXFILE] file.pdf" >&2; exit 2; }
 pdf=$(realpath -- "$pdf")
 
+# A PDF straight from ~/Downloads gets filed before it is read: notes-file asks
+# where it goes and how to tag it, moves it, then opens it from there.
+# (notes-file itself opens with NOTES_FILE_BYPASS=1, e.g. for "look first".)
+if [[ -z ${NOTES_FILE_BYPASS:-} && ${pdf%/*} == "${NOTES_DOWNLOADS:-$HOME/Downloads}" ]] &&
+   command -v notes-file >/dev/null; then
+  exec notes-file --window --one "$pdf" --then-open
+fi
+
 open_sioyek() {
   local args=()
   pgrep -x sioyek >/dev/null && args+=(--reuse-window)

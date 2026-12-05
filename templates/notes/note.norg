@@ -1,0 +1,12 @@
+@document.meta
+title: {{title}}
+type: note
+author: me
+community: {{community}}
+categories: [{{tags}}]
+created: {{date}}
+updated: {{date}}
+@end
+
+* {{title}}
+  {{body}}

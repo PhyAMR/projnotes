@@ -1,0 +1,22 @@
+@document.meta
+title: {{title}}
+type: reading
+author: me
+community: {{community}}
+source: {{pdf}}
+citekey: {{citekey}}
+categories: [{{tags}}]
+created: {{date}}
+updated: {{date}}
+@end
+
+* {{title}}
+  {/ {{pdf}}}[PDF]  {{authors}}
+
+* My synthesis
+  Before asking Claude: the claim, the method, what I don't get (3-5 sentences).
+
+* Highlights
+  Filled from the tablet's annotations.
+
+* Margin notes

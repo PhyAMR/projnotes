@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily filing round: open notes-file if anything waits (19:00)
+
+[Timer]
+OnCalendar=*-*-* 19:00
+
+[Install]
+WantedBy=timers.target

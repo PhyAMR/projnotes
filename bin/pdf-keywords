@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""pdf-keywords: tag reading PDFs automatically (see lib/pdftags.py).
+
+  pdf-keywords                 scan ~/Master, ~/Work, ~/notes; update the cache
+  pdf-keywords FILE.pdf ...    print the tags found in these files (JSON)
+"""
+import json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import pdftags  # noqa: E402
+
+if len(sys.argv) > 1:
+    for f in sys.argv[1:]:
+        print(json.dumps({"path": f, **pdftags.tag_one(Path(f))}, ensure_ascii=False))
+else:
+    pdftags.scan(quiet=False)

@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+"""notes-file: file everything that arrives, one item at a time.
+
+What arrives: PDFs in ~/Downloads, notes in ~/notes/inbox (Super+N), and
+phone captures in ~/notes/inbox/phone. For each one you decide where it goes
+(a community), what kind it is and how it is tagged (at least one tag), and it is
+moved there: PDFs into the community's <path>/sources/<kind>/, notes into
+~/notes/<community>/. The community's Log gets a line, PDF tags go to ~/notes/_tags/tags.tsv (yours: source me),
+and papers can get a reading card. Things that aren't notes go to ~/Documents
+or the Trash. "Later" snoozes an item for one day, once.
+
+  notes-file                 file the whole queue in this terminal
+  notes-file --window        the same, in the floating window (reused if open)
+  notes-file --one PATH      file one item (--then-open: open it afterwards)
+  notes-file --count         how many items wait (snoozed ones excluded)
+  notes-file --arrived       watcher: notify, and open the window for new PDFs
+  notes-file --mark-seen     treat what waits now as already notified (install)
+  notes-file --daily         timer: open the window if anything waits
+  notes-file --file PATH --community SLUG [--kind K] [--tags "a, b"] [--name N] [--card]
+                             file without asking (scripts, tests)
+
+The window never opens during a study-pomodoro focus block.
+NOTES_FILE_DRY=1 prints notifications and windows instead (tests).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import readline  # noqa: F401  (line editing + prefill for input())
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import notesys as ns  # noqa: E402
+import pdftags  # noqa: E402
+
+APP_ID = "org.phuniverse.notes-file"
+PDF_KINDS = ["papers", "books", "slides", "exams", "handouts", "other"]
+DOCUMENTS = ns.HOME / "Documents"
+FOCUS = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "study-pomodoro-focus"
+
+B, D, R, G, Y, X = "\033[1m", "\033[2m", "\033[31m", "\033[32m", "\033[33m", "\033[0m"
+
+
+class Quit(Exception):
+    pass
+
+
+# ------------------------------------------------------------ terminal helpers
+def ask(prompt: str, default: str = "") -> str:
+    readline.set_startup_hook(lambda: readline.insert_text(default))
+    try:
+        return input(prompt).strip()
+    except EOFError:
+        raise Quit
+    finally:
+        readline.set_startup_hook(None)
+
+
+def fzf(items: list[str], prompt: str, header: str = "", multi: bool = False) -> list[str]:
+    """Pick from items; [] when nothing was picked (Esc)."""
+    args = ["fzf", "--height=~60%", "--layout=reverse", "--border=rounded", "--info=inline-right",
+            f"--prompt={prompt} > ", "--no-sort", "--cycle"]
+    if header:
+        args.append(f"--header={header}")
+    if multi:
+        args += ["--multi", "--bind=tab:toggle+down", "--marker=+ "]
+    r = subprocess.run(args, input="\n".join(items), stdout=subprocess.PIPE, text=True)
+    return [l for l in r.stdout.splitlines() if l] if r.returncode == 0 else []
+
+
+def choose(prompt: str, options: list[tuple[str, str]], header: str = "") -> str:
+    """options: (key, label); returns the key, or 'quit' on Esc."""
+    width = max(len(k) for k, _ in options)
+    picked = fzf([f"{k.ljust(width)}  {label}" for k, label in options], prompt, header)
+    return picked[0].split()[0] if picked else "quit"
+
+
+def rule(title: str = "") -> None:
+    w = shutil.get_terminal_size((100, 20)).columns
+    print(f"\n{D}{'─' * 2} {X}{B}{title}{X} {D}{'─' * max(0, w - len(title) - 4)}{X}" if title else D + "─" * w + X)
+
+
+# ------------------------------------------------------------ communities, tags, names
+def pick_community(item_hint: str = "") -> ns.Community:
+    communities = ns.communities()
+    lines = [f"{h.slug:<10} {h.status:<8} {h.title}" for h in communities] + ["+new      create a new community"]
+    while True:
+        picked = fzf(lines, "community", header=f"Where does it go?{(' ' + item_hint) if item_hint else ''}")
+        if not picked:
+            raise Quit
+        slug = picked[0].split()[0]
+        if slug != "+new":
+            return next(h for h in communities if h.slug == slug)
+        h = new_community()
+        if h:
+            return h
+
+
+def new_community() -> ns.Community | None:
+    title = ask("Community title (e.g. QIC: Quantum Information and Computing): ")
+    if not title:
+        return None
+    kind = choose("kind", [(k, "") for k in ns.KINDS]) or "topic"
+    path = ask("Folder the work lives in (empty: none): ", "~/")
+    slug = ns.slugify(title.split(":", 1)[0], 3)
+    f = ns.NOTES / slug / "index.norg"
+    if f.exists():
+        print(f"{Y}{ns.tilde(f)} exists; using it.{X}")
+    else:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(ns.fill("community", title=title, kind=kind if kind != "quit" else "topic",
+                             path=path if path not in ("", "~/") else "", tags=""))
+        print(f"{G}created {ns.tilde(f)}{X}")
+    return ns.community_by_slug(slug)
+
+
+def pick_tags(auto: list[str], community: ns.Community) -> list[str]:
+    vocab = [t for t in ns.vocabulary() if t not in auto]
+    forbidden = {community.slug.lower(), community.short.lower()}
+    while True:
+        lines = [f"auto  {t}" for t in auto] + [f"      {t}" for t in vocab]
+        picked = fzf(lines, "tags", multi=True,
+                     header="Tab picks (several), Enter takes them. 'auto' = found in the file. Esc: none") if lines else []
+        tags = [l[6:].strip() for l in picked]
+        new = ask("New tags, comma separated (Enter: none): ")
+        tags += [t.strip().lower() for t in new.split(",") if t.strip()]
+        tags = list(dict.fromkeys(t for t in tags if t.lower() not in forbidden))
+        if tags:
+            return tags
+        print(f"{R}At least one tag that isn't the community's name: tags are what connect courses.{X}")
+
+
+def suggest_name(info: dict, pdf: Path) -> str:
+    author = (info.get("author") or "").split(",")[0].split(";")[0].strip()
+    family = author.split()[-1] if author else ""
+    title = info.get("title") or pdf.stem
+    parts = [ns.slugify(family, 1) if family else "", info.get("year", ""), ns.slugify(title, 6)]
+    return "-".join(p for p in parts if p) + ".pdf"
+
+
+def guess_kind(info: dict, pdf: Path) -> str:
+    name = pdf.name.lower()
+    if re.search(r"slide|lecture|lezione|week\d", name):
+        return "slides"
+    if re.search(r"exam|esame|appello|midterm", name):
+        return "exams"
+    if info.get("arxiv") or info.get("doi"):
+        return "papers"
+    if info.get("pages", 0) > 120:
+        return "books"
+    return "papers"
+
+
+# ------------------------------------------------------------ filing actions
+def file_pdf(pdf: Path, community: ns.Community, kind: str, tags: list[str], name: str, info: dict, card: bool) -> Path:
+    dest = ns.unique(community.sources_dir(kind) / name)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(pdf), dest)
+    ns.forget_snooze(pdf)
+    ns.set_pdf_tags(dest, tags)
+    title = info.get("title") or dest.stem
+    what = f"filed {{/ {ns.tilde(dest)}}}[{title}] ({kind}; {', '.join(tags)})"
+    if card:
+        c = ns.unique(community.folder / "readings" / f"{ns.slugify(title, 8)}.norg")
+        c.parent.mkdir(parents=True, exist_ok=True)
+        c.write_text(ns.fill("reading", title=title, community=community.slug, pdf=ns.tilde(dest), citekey=c.stem,
+                             tags=", ".join(tags), authors=info.get("author", "")))
+        ns.append_to_section(community.file, "Readings", f"- {{:readings/{c.stem}:}}[{title}]")
+        what += f", reading card {{:readings/{c.stem}:}}[card]"
+    ns.log(community, what)
+    return dest
+
+
+def file_note(note: Path, community: ns.Community, title: str, tags: list[str], source: str = "") -> Path:
+    text = note.read_text(errors="replace")
+    fields = dict(title=title, type="note", author="me", community=community.slug,
+                  categories=f"[{', '.join(tags)}]", updated=ns.today())
+    if source:
+        fields["source"] = source
+    text = ns.set_meta(text, **fields)
+    dest = ns.unique(community.folder / f"{ns.slugify(title, 8)}.norg")
+    dest.write_text(text)
+    note.unlink()
+    ns.forget_snooze(note)
+    ns.log(community, f"filed note {{:{dest.stem}:}}[{title}]")
+    return dest
+
+
+def move_elsewhere(p: Path) -> Path | None:
+    dirs = sorted({d for d in DOCUMENTS.glob("*/") if d.is_dir()} | {d for d in DOCUMENTS.glob("*/*/") if d.is_dir()})
+    lines = ["~/Documents"] + [ns.tilde(d) for d in dirs] + ["+new folder in ~/Documents"]
+    picked = fzf(lines, "move to", header="Not notes material: where should it live?")
+    if not picked:
+        return None
+    target = picked[0]
+    if target.startswith("+new"):
+        name = ask("New folder name: ")
+        if not name:
+            return None
+        target = str(DOCUMENTS / name)
+    d = ns.expand(target)
+    d.mkdir(parents=True, exist_ok=True)
+    dest = ns.unique(d / p.name)
+    shutil.move(str(p), dest)
+    ns.forget_snooze(p)
+    return dest
+
+
+# ------------------------------------------------------------ previews
+def preview_pdf(pdf: Path, info: dict, n: int, total: int) -> None:
+    rule(f"{n}/{total}  PDF  {ns.tilde(pdf)}")
+    st = pdf.stat()
+    print(f"  {B}{info.get('title') or pdf.stem}{X}")
+    meta = [info.get("author"), info.get("year"), f"{info.get('pages', '?')} pages",
+            f"arXiv {info['arxiv']}" if info.get("arxiv") else "", f"doi {info['doi']}" if info.get("doi") else "",
+            f"downloaded {time.strftime('%d %b %H:%M', time.localtime(st.st_mtime))}"]
+    print("  " + D + " · ".join(m for m in meta if m) + X)
+    auto = info.get("tags") or []
+    print(f"  tags found in the file: {', '.join(auto) if auto else D + 'none (slides and books rarely have any)' + X}")
+    text = subprocess.run(["pdftotext", "-l", "1", "-layout", str(pdf), "-"], capture_output=True,
+                          text=True, errors="replace").stdout
+    lines = [l.rstrip() for l in text.splitlines() if l.strip()][:14]
+    w = shutil.get_terminal_size((100, 20)).columns - 4
+    print(D + "  first page:" + X)
+    for l in lines:
+        print(D + "  │ " + X + l.strip()[:w])
+
+
+def note_body(note: Path) -> list[str]:
+    text = note.read_text(errors="replace")
+    text = re.sub(r"(?s)^@document\.meta.*?@end\n?", "", text)
+    return [l.rstrip() for l in text.splitlines()]
+
+
+def default_title(note: Path) -> str:
+    """The meta title, unless it's just the capture timestamp: then the first line written."""
+    meta_title = ns.read_meta(note).get("title", "")
+    if meta_title and not re.fullmatch(r"\d{8}-\d{6}(-\d+)?", meta_title):
+        return meta_title
+    first = next((l.strip(" *") for l in note_body(note) if l.strip(" *")), "")
+    return first[:70] or note.stem
+
+
+def is_empty(note: Path) -> bool:
+    return not any(l.strip() and l.strip() != "*" for l in note_body(note))
+
+
+def preview_note(note: Path, n: int, total: int) -> None:
+    rule(f"{n}/{total}  NOTE  {ns.tilde(note)}")
+    meta = ns.read_meta(note)
+    if meta.get("source"):
+        print(f"  {D}captured from {meta['source']}{X}")
+    body = [l for l in note_body(note) if l.strip()]
+    if not body or is_empty(note):
+        print(f"  {Y}(empty: nothing was written in it){X}")
+    for l in body[:20]:
+        print(D + "  │ " + X + l)
+    if len(body) > 20:
+        print(f"  {D}… {len(body) - 20} more lines{X}")
+
+
+# ------------------------------------------------------------ one item
+def handle_pdf(pdf: Path, n: int, total: int, then_open: bool) -> str:
+    info = pdftags.tag_one(pdf)
+    snoozed_before = ns.snoozes().get(str(pdf), {}).get("times", 0) > 0
+    while True:
+        preview_pdf(pdf, info, n, total)
+        opts = [("file", "into a community (choose community, kind, tags, name)"),
+                ("look", "open it first, then come back here"),
+                ("other", "not notes: move to ~/Documents/…"),
+                ("trash", "move to the Trash")]
+        if not snoozed_before:
+            opts.append(("later", "snooze until tomorrow (once)"))
+        opts.append(("quit", "stop; it stays in the queue"))
+        act = choose("action", opts, header=f"{pdf.name}")
+        if act == "look":
+            env = dict(os.environ, NOTES_FILE_BYPASS="1")
+            subprocess.Popen(["pdf-open", str(pdf)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            continue
+        if act == "quit":
+            raise Quit
+        if act == "later":
+            ns.snooze(pdf)
+            print(f"{Y}snoozed until tomorrow{X}")
+            return "later"
+        if act == "trash":
+            ns.trash(pdf)
+            ns.forget_snooze(pdf)
+            print(f"{Y}moved to the Trash{X}")
+            return "trash"
+        if act == "other":
+            dest = move_elsewhere(pdf)
+            if not dest:
+                continue
+            print(f"{G}→ {ns.tilde(dest)}{X}")
+            if then_open:
+                open_pdf(dest)
+            return "other"
+        # file
+        community = pick_community(f"({info.get('title') or pdf.stem})")
+        g = guess_kind(info, pdf)
+        kind = choose("kind", [(k, "(guess)" if k == g else "") for k in [g] + [k for k in PDF_KINDS if k != g]],
+                      header=f"What is it? → {ns.tilde(community.sources_dir('<kind>'))}")
+        if kind == "quit":
+            continue
+        tags = pick_tags(info.get("tags") or [], community)
+        name = ask("File name: ", suggest_name(info, pdf)) or pdf.name
+        if not name.lower().endswith(".pdf"):
+            name += ".pdf"
+        card = kind == "papers"
+        a = ask(f"Reading card for it? [{'Y/n' if card else 'y/N'}] ").lower()
+        card = (a != "n") if card else (a == "y")
+        dest = file_pdf(pdf, community, kind, tags, name, info, card)
+        print(f"{G}→ {ns.tilde(dest)}  #{'  #'.join(tags)}{X}")
+        if then_open:
+            open_pdf(dest)
+        return "filed"
+
+
+def handle_note(note: Path, n: int, total: int) -> str:
+    snoozed_before = ns.snoozes().get(str(note), {}).get("times", 0) > 0
+    while True:
+        preview_note(note, n, total)
+        empty = is_empty(note)
+        opts = [("trash", "move to the Trash (it's empty)")] if empty else []
+        opts += [("file", "into a community (choose community, title, tags)"), ("edit", "open it in nvim first, then come back")]
+        if not empty:
+            opts.append(("trash", "move to the Trash"))
+        if not snoozed_before:
+            opts.append(("later", "snooze until tomorrow (once)"))
+        opts.append(("quit", "stop; it stays in the queue"))
+        act = choose("action", opts, header=note.name)
+        if act == "quit":
+            raise Quit
+        if act == "edit":
+            subprocess.run(["nvim", str(note)])
+            continue
+        if act == "later":
+            ns.snooze(note)
+            return "later"
+        if act == "trash":
+            ns.trash(note)
+            ns.forget_snooze(note)
+            print(f"{Y}moved to the Trash{X}")
+            return "trash"
+        community = pick_community()
+        title = ask("Title: ", default_title(note)) or note.stem
+        tags = pick_tags([], community)
+        dest = file_note(note, community, title, tags)
+        print(f"{G}→ {ns.tilde(dest)}{X}")
+        return "filed"
+
+
+def handle_capture(p: Path, kind: str, n: int, total: int) -> str:
+    """Phone captures: text becomes an inbox note; photos go into the community with a capture note."""
+    if kind == "text":
+        note = ns.unique(ns.NOTES / "inbox" / f"{time.strftime('%Y%m%d-%H%M%S')}.norg")
+        body = p.read_text(errors="replace").strip()
+        note.write_text(f"@document.meta\ntitle: {note.stem}\ntype: capture\nauthor: me\nsource: phone\n"
+                        f"categories: []\ncreated: {ns.today()}\nupdated: {ns.today()}\n@end\n\n* \n  "
+                        + body.replace("\n", "\n  ") + "\n")
+        p.unlink()
+        return handle_note(note, n, total)
+    rule(f"{n}/{total}  PHOTO  {ns.tilde(p)}")
+    viewer = subprocess.Popen(["imv", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) \
+        if shutil.which("imv") else None
+    try:
+        act = choose("action", [("file", "into a community, with a note"), ("trash", "move to the Trash"),
+                                ("quit", "stop; it stays in the queue")], header=p.name)
+    finally:
+        if viewer:
+            viewer.terminate()
+    if act == "quit":
+        raise Quit
+    if act == "trash":
+        ns.trash(p)
+        return "trash"
+    community = pick_community()
+    title = ask("What is it? (title): ") or p.stem
+    tags = pick_tags([], community)
+    media = ns.unique(community.folder / "media" / f"{time.strftime('%Y%m%d')}-{ns.slugify(title, 5)}{p.suffix.lower()}")
+    media.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(p), media)
+    note = ns.unique(community.folder / f"{ns.slugify(title, 8)}.norg")
+    note.write_text(ns.fill("note", title=title, community=community.slug, tags=", ".join(tags),
+                            body=f".image media/{media.name}"))
+    ns.log(community, f"filed photo {{:{note.stem}:}}[{title}]")
+    print(f"{G}→ {ns.tilde(note)}{X}")
+    return "filed"
+
+
+def open_pdf(p: Path) -> None:
+    env = dict(os.environ, NOTES_FILE_BYPASS="1")
+    subprocess.Popen(["pdf-open", str(p)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def after_filing() -> None:
+    """Rebuild the index now and the map in the background."""
+    subprocess.run([sys.executable, str(Path(__file__).with_name("notes-communities"))], check=False)
+    subprocess.Popen([sys.executable, str(Path(__file__).with_name("notes-map"))],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def run(items: list[ns.Item], then_open: bool = False) -> None:
+    done: dict[str, int] = {}
+    total = len(items)
+    if not total:
+        print(f"{G}Nothing to file.{X}")
+        return
+    try:
+        for n, it in enumerate(items, 1):
+            if not it.path.exists():
+                continue
+            if it.kind == "pdf":
+                r = handle_pdf(it.path, n, total, then_open)
+            elif it.kind == "note":
+                r = handle_note(it.path, n, total)
+            else:
+                r = handle_capture(it.path, it.kind, n, total)
+            done[r] = done.get(r, 0) + 1
+    except (Quit, KeyboardInterrupt):
+        print(f"\n{Y}Stopped. {len(ns.queue())} item(s) still wait; Super+Alt+I continues.{X}")
+    if done:
+        after_filing()
+        rule()
+        print("  " + ", ".join(f"{v} {k}" for k, v in done.items()))
+
+
+# ------------------------------------------------------------ window, watcher, timer
+def window_open() -> bool:
+    r = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True)
+    try:
+        return any(c.get("class") == APP_ID for c in json.loads(r.stdout or "[]"))
+    except ValueError:
+        return False
+
+
+def open_window(args: list[str]) -> None:
+    if os.environ.get("NOTES_FILE_DRY"):  # tests: say what would open
+        print("[window]", " ".join(shlex.quote(x) for x in ["notes-file", *args]))
+        return
+    if window_open():
+        subprocess.run(["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "class:{APP_ID}" }})'],
+                       capture_output=True)
+        return
+    me = str(Path(__file__).resolve())
+    cmd = " ".join(shlex.quote(x) for x in [me, *args]) + '; echo; read -n1 -s -r -p "Press any key to close"'
+    subprocess.Popen(["setsid", "uwsm-app", "--", "xdg-terminal-exec", f"--app-id={APP_ID}",
+                      "--title=File new notes and PDFs", "-e", "bash", "-c", cmd],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def settle(paths: list[Path], wait: float = 2.0, limit: float = 60) -> None:
+    """Wait until downloads stop growing."""
+    t0 = time.time()
+    sizes = {p: -1 for p in paths}
+    while time.time() - t0 < limit:
+        now = {p: (p.stat().st_size if p.exists() else -2) for p in paths}
+        if now == sizes:
+            return
+        sizes = now
+        time.sleep(wait)
+
+
+def arrived() -> None:
+    seen_f = ns.STATE / "notified.json"
+    try:
+        seen = set(json.loads(seen_f.read_text()))
+    except (OSError, ValueError):
+        seen = set()
+    q = ns.queue()
+    new = [i for i in q if str(i.path) not in seen and i.kind in ("pdf", "photo", "text")]
+    if not new:
+        return
+    settle([i.path for i in new])
+    ns.STATE.mkdir(parents=True, exist_ok=True)
+    seen_f.write_text(json.dumps(sorted(seen | {str(i.path) for i in q})))
+    names = ", ".join(i.path.name for i in new[:3]) + (" …" if len(new) > 3 else "")
+    ns.notify(f"New to file: {len(new)}", f"{names}\nSuper+Alt+I files it")
+    if not FOCUS.exists():
+        open_window([])
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("--window", action="store_true")
+    ap.add_argument("--one")
+    ap.add_argument("--then-open", action="store_true")
+    ap.add_argument("--count", action="store_true")
+    ap.add_argument("--arrived", action="store_true")
+    ap.add_argument("--daily", action="store_true")
+    ap.add_argument("--mark-seen", action="store_true")
+    ap.add_argument("--file")
+    ap.add_argument("--community")
+    ap.add_argument("--kind", default="papers")
+    ap.add_argument("--tags", default="")
+    ap.add_argument("--name")
+    ap.add_argument("--card", action="store_true")
+    ap.add_argument("-h", "--help", action="store_true")
+    a = ap.parse_args()
+
+    if a.help:
+        print(__doc__.strip())
+        return
+    if a.count:
+        print(len(ns.queue()))
+        return
+    if a.arrived:
+        arrived()
+        return
+    if a.mark_seen:
+        ns.STATE.mkdir(parents=True, exist_ok=True)
+        (ns.STATE / "notified.json").write_text(json.dumps(sorted(str(i.path) for i in ns.queue(True))))
+        return
+    if a.daily:
+        q = ns.queue()
+        if q and not FOCUS.exists():
+            ns.notify(f"{len(q)} item(s) to file", "The daily filing round")
+            open_window([])
+        return
+    if a.file:  # non-interactive
+        p, community = ns.expand(a.file).resolve(), ns.community_by_slug(a.community or "")
+        if not community:
+            sys.exit(f"no community {a.community!r}; notes-communities --list shows them")
+        tags = [t.strip() for t in a.tags.split(",") if t.strip()]
+        if p.suffix.lower() == ".pdf":
+            info = pdftags.tag_one(p)
+            dest = file_pdf(p, community, a.kind, tags or info.get("tags") or [], a.name or suggest_name(info, p), info, a.card)
+        else:
+            dest = file_note(p, community, default_title(p), tags)
+        print(dest)
+        subprocess.run([sys.executable, str(Path(__file__).with_name("notes-communities"))], check=False)
+        return
+    if a.window:
+        args = (["--one", a.one] if a.one else []) + (["--then-open"] if a.then_open else [])
+        open_window(args)
+        return
+    if a.one:
+        p = ns.expand(a.one).resolve()
+        kind = "pdf" if p.suffix.lower() == ".pdf" else "note" if p.suffix == ".norg" else \
+            "photo" if p.suffix.lower() in ns.PHOTO else "text"
+        run([ns.Item(p, kind)], then_open=a.then_open)
+        return
+    run(ns.queue())
+
+
+if __name__ == "__main__":
+    main()

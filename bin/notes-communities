@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""notes-communities: the generated home page of the notes, ~/notes/index.norg.
+
+  notes-communities           rewrite ~/notes/index.norg (communities by status, what each needs)
+  notes-communities --list    one community per line: slug<TAB>short<TAB>status<TAB>kind<TAB>title
+  notes-communities --tags    every tag in use, most used first
+  notes-communities --for P   the community file that owns path P (exit 1: none)
+  notes-communities --adopt   give every folder of the corpus (courses in ~/Master, projects
+                              in ~/Work and ~/code) a community file, if it has none yet
+
+Each community line shows when it was last touched, its open questions, open tasks
+in `* Next`, and readings still without a synthesis. The file is rebuilt by
+notes-file after every filing and by `<leader>ni` in Neovim; don't edit it.
+"""
+import datetime as dt
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import notesys as ns  # noqa: E402
+import corpus  # noqa: E402
+
+
+def exam_plan() -> tuple[list[str], dict[str, str]]:
+    """Courses in the current exam session (codes) and their titles."""
+    order, titles = [], {}
+    for st in sorted(ns.HOME.glob("Master/*/exam-session/state.json"), key=lambda p: p.stat().st_mtime):
+        try:
+            d = json.loads(st.read_text())
+        except ValueError:
+            continue
+        for c in d.get("courses", []):
+            titles[c.get("code", "")] = c.get("title", "")
+            if c.get("include", True):
+                order.append(c.get("code", ""))
+    return order, titles
+
+
+def last_commit_days(root: Path) -> int | None:
+    r = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%ct"], capture_output=True, text=True)
+    if r.returncode or not r.stdout.strip():
+        return None
+    return int((dt.datetime.now().timestamp() - int(r.stdout.strip())) / 86400)
+
+
+def readme_title(root: Path) -> str:
+    for name in ("README.md", "readme.md", "sources/COURSE.md", "COURSE.md"):
+        f = root / name
+        if f.exists():
+            m = re.search(r"(?m)^#\s+(.+)$", f.read_text(errors="replace")[:4000])
+            if m:
+                return m.group(1).strip()
+    return ""
+
+
+def adopt() -> None:
+    have = ns.communities()
+    exams, titles = exam_plan()
+    made = 0
+    for c in corpus.community_roots():
+        if any(h.path and h.path.resolve() == c.root.resolve() for h in have):
+            continue
+        if (ns.NOTES / c.slug / "index.norg").exists():
+            continue
+        if c.kind == "course":
+            status = "active" if c.sem in ("3sem", "4sem") or c.label in exams else "archived"
+            name = titles.get(c.label) or readme_title(c.root) or c.label
+            title = f"{c.label}: {name[0].upper() + name[1:]}" if name != c.label else c.label
+        else:
+            days = last_commit_days(c.root)
+            status = "active" if days is not None and days < 60 else "dormant"
+            what = readme_title(c.root)
+            title = f"{c.label}: {what}" if what and what.lower() != c.label.lower() else c.label
+        f = ns.NOTES / c.slug / "index.norg"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        text = ns.fill("community", title=title, kind=c.kind, path=ns.tilde(c.root), tags="")
+        f.write_text(ns.set_meta(text, status=status))
+        made += 1
+        print(f"{status:<9} {ns.tilde(f):<34} {title}")
+    print(f"{made} communities created" if made else "every folder already has a community")
+
+
+def days_since(date: str) -> str:
+    try:
+        d = (dt.date.today() - dt.date.fromisoformat(date[:10])).days
+    except ValueError:
+        return "?"
+    return "today" if d == 0 else "1 day ago" if d == 1 else f"{d} days ago"
+
+
+def community_line(h: ns.Community) -> list[str]:
+    meta = ns.read_meta(h.file)
+    qs = ns.open_tasks(ns.section(h.file, "Open questions"))
+    nxt = ns.open_tasks(ns.section(h.file, "Next"))
+    cards = sorted((h.folder / "readings").glob("*.norg"))
+    todo = [c for c in cards if not ns.has_synthesis(c)]
+    bits = [h.kind, f"touched {days_since(meta.get('updated', ''))}",
+            f"{qs} open question{'s' * (qs != 1)}", f"{nxt} next"]
+    if cards:
+        bits.append(f"{len(cards)} reading{'s' * (len(cards) != 1)}"
+                    + (f", {len(todo)} without synthesis" if todo else ""))
+    out = [f"  ** {{:{h.slug}/index:}}[{h.title}]", "     " + " · ".join(bits)]
+    for c in todo[:3]:
+        out.append(f"     - no synthesis yet: {{:{h.slug}/readings/{c.stem}:}}[{ns.read_meta(c).get('title', c.stem)}]")
+    return out
+
+
+def main() -> None:
+    communities = ns.communities()
+    if sys.argv[1:] == ["--list"]:
+        for h in communities:
+            print("\t".join([h.slug, h.short, h.status, h.kind, h.title]))
+        return
+    if sys.argv[1:] == ["--adopt"]:
+        adopt()
+        return
+    if sys.argv[1:] == ["--tags"]:
+        print("\n".join(ns.vocabulary()))
+        return
+    if sys.argv[1:2] == ["--for"] and len(sys.argv) == 3:
+        h = ns.community_for(Path(sys.argv[2]).resolve(), communities)
+        if not h:
+            sys.exit(1)
+        print(h.file)
+        return
+    q = ns.queue()
+    lines = ["@document.meta", "title: index", "type: digest", "author: machine",
+             f"updated: {ns.today()}", "@end", "",
+             "Generated by notes-communities: rebuilt after every filing, edits here are lost.", ""]
+    if q:
+        lines += ["* Waiting to be filed",
+                  f"  {len(q)} item{'s' * (len(q) != 1)} (Super+Alt+I, or `notes-file`):"]
+        lines += [f"  - {ns.tilde(i.path)}" for i in q[:8]]
+        lines.append("")
+    for status in ns.STATUSES:
+        group = [h for h in communities if h.status == status]
+        if group:
+            lines.append(f"* {status.capitalize()}")
+            for h in group:
+                lines += community_line(h)
+            lines.append("")
+    (ns.NOTES / "index.norg").write_text("\n".join(lines))
+
+
+if __name__ == "__main__":
+    main()

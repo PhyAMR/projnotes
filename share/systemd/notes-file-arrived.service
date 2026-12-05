@@ -1,0 +1,6 @@
+[Unit]
+Description=A new PDF or phone capture arrived: notify and open the filing window
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/notes-file --arrived

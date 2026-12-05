@@ -16,9 +16,37 @@ Quarto, LaTeX and Markdown guides). Built for [Omarchy](https://omarchy.org)
   headings, labels, tags) over `.norg`, `.qmd`, `.tex` and guide `.md` files.
   It re-reads only changed files on every query: no daemon, never stale.
   Filter with `#tag`, `@area`, `+type`, `.ext`.
-- **Project lifecycle.** `project new | adopt | promote | archive` moves
-  projects between `_incubation`, `_active` and `_archive` and keeps
-  `notes/projects/index.norg` in sync.
+- **Communities.** One community per course, project, topic or area:
+  `~/notes/<community>/index.norg`, with `type: community`, `status:` (active, dormant,
+  archived) and `path:` (the folder the work lives in) in its meta block. Files
+  under that folder and under `~/notes/<community>/` belong to the community. Each community has
+  *In my words*, *Open questions*, *Next*, *Readings*, *Log* and *Links*.
+  `notes-communities` writes `~/notes/index.norg` from them: what each community needs, and
+  what waits to be filed. Status is one meta line; folders are never moved.
+- **Filing.** Everything that arrives goes through `notes-file`, one item at a
+  time: PDFs in `~/Downloads`, inbox notes, phone captures in
+  `~/notes/inbox/phone`. You pick the community, the kind and at least one tag (the
+  tags found in the PDF are offered), and it is moved into place:
+  `<path>/sources/<kind>/`, or `~/notes/<community>/` for notes. Papers can get a
+  reading card. A new PDF in Downloads opens the window by itself (not during a
+  study-pomodoro focus block), `pdf-open` files a Downloads PDF before showing
+  it, and a 19:00 round opens the window if anything waits.
+- **Tags organize everything.** A file is a node; its tags are the stimuli that
+  activate it. The corpus is every knowledge file in `~/Master`, `~/Work`,
+  `~/code` and `~/notes` (notes, Quarto, LaTeX, notebooks, code, reading PDFs),
+  chosen by each repo's `.gitignore` (`lib/corpus.py`). Tags are edges in
+  `~/notes/_tags/tags.tsv` with who set them: `me`, `claude` (the first pass,
+  from the vocabulary) or `machine` (keywords written in a PDF). Your tags win;
+  a file's own `categories:` count as yours. `~/notes/_tags/vocabulary.tsv`
+  names the shared tags, marks the methods (`kind: method`) and lists the
+  synonyms merged into each; any other tag is a free tag. The community
+  (folder) a file lives in is metadata, never a tag.
+- **Journal layer.** Each journal day has its own tag list (`categories:`),
+  kept apart from the files: days are a second, time-stamped layer.
+- **Map and export.** `notes-map` draws it all in `~/notes/_map/map.html` (the
+  exam-session look). "folders" off leaves only files and the tags that
+  activate them. `notes-tag export` writes the network for analysis (CSV and
+  GraphML: files and days on one side, tags on the other).
 
 ## Install
 
@@ -86,10 +114,30 @@ projnotes-capture inbox [--selection]        new inbox note in the floating nvim
 projnotes-capture open-active                note of the PDF in the focused viewer
 projnotes-search [query]                     floating search window
 notes-index query [--json] | stats | roots | links
-project new | adopt | delete | promote | validate | archive | dormant
-journal-today                                today's Neorg journal in the floating nvim
+notes-file [--window]                        file what waits (Downloads PDFs, inbox, phone)
+notes-file --one <path> [--then-open]        file one item (pdf-open uses this)
+notes-file --count | --daily | --arrived     queue size; the 19:00 round; the watcher
+notes-file --file <path> --community <slug> [--kind K] [--tags "a, b"] [--card]
+notes-communities [--list | --tags | --for <path>]  write ~/notes/index.norg; communities; tags; owner
+notes-map [--open] [--no-scan]               build ~/notes/_map/map.html
+pdf-keywords [file.pdf ...]                  keywords written in PDFs (cache, or these files)
+notes-tag auto [--dry]                       first pass: tag files that have no tags of yours
+notes-tag review [community]                 your pass: keep / edit each file's tags
+notes-tag show <path> | set <path> "a, b"    one file's tags (set: yours)
+notes-tag stats | export [dir]               coverage and degrees; the network as CSV/GraphML
+notes-communities --adopt                    a community file for every corpus folder
+project new | adopt | delete | promote | validate | archive | dormant   (legacy)
+journal-today                                today's journal (unsaved until you write it)
 pdf-open <pdf>                               open a PDF in the configured viewer
 ```
+
+Neovim (the nvim config's `plugins/notes`): `:NoteNew community|note|reading`,
+`<leader>nf` community of this file, `<leader>ni` index, `<leader>nm` map,
+`<leader>nI` filing, `<leader>nN/nC/nR` new note / community / reading card,
+`<leader>n#` (`:NoteTags`) add tags to this file's `categories:` (journal days too).
+Hyprland: `Super+Alt+I` files, `Super+Alt+M` opens the map. Templates are in
+`~/notes/_templates/` (defaults in `templates/notes/`); systemd units in
+`share/systemd/` (`install.sh` installs and enables them).
 
 Logs: `~/.local/state/projnotes/`. Index cache: `~/.cache/notes-index/index.json`
 (delete it to rebuild).

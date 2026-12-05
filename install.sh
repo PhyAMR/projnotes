@@ -24,8 +24,21 @@ echo "pdf-open is the default PDF handler"
 get() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -1; }
 notes=$(eval echo "$(get notes)"); notes=${notes:-$HOME/notes}
 projects=$(eval echo "$(get projects)"); projects=${projects:-$HOME/projects}
-mkdir -p "$notes"/{inbox,notes,hubs,reading,projects} "$projects"/{_incubation,_active,_archive}
-echo "Notes in $notes, projects in $projects"
+mkdir -p "$notes"/{inbox,inbox/phone,_templates,_tags}
+for t in templates/notes/*.norg; do   # community / note / reading templates, yours to edit
+  [[ -e $notes/_templates/$(basename "$t") ]] || cp "$t" "$notes/_templates/"
+done
+echo "Notes in $notes (communities: $notes/<community>/index.norg, templates: $notes/_templates)"
+
+# Filing: notes-file opens when a PDF lands in ~/Downloads (or the phone inbox)
+# and every day at 19:00 if anything waits. What's already there doesn't pop up.
+UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$UNITS"
+cp share/systemd/notes-file-* "$UNITS/"
+"$BIN/notes-file" --mark-seen
+systemctl --user daemon-reload
+systemctl --user enable --now notes-file-arrived.path notes-file-daily.timer
+echo "Filing watcher and the 19:00 round are on (systemctl --user list-timers)"
 
 cat <<MSG
 

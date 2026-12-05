@@ -1,0 +1,27 @@
+@document.meta
+title: {{title}}
+type: community
+kind: {{kind}}
+status: active
+path: {{path}}
+author: me
+categories: [{{tags}}]
+created: {{date}}
+updated: {{date}}
+@end
+
+* In my words
+  Mine only, never pasted: what this is about, as I would explain it to a
+  first-year.
+
+* Open questions
+  Dated. An answer goes here in my words, then the question is ticked.
+
+* Next
+
+* Readings
+
+* Log
+  - {{date}} community created
+
+* Links

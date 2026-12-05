@@ -1,0 +1,6 @@
+[Unit]
+Description=Open the filing window if anything waits (notes-file --daily)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/notes-file --daily
