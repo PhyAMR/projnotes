@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Open today's journal entry in the floating projnotes nvim (same window as
 # Super+N / notes search). Reuses it if already running. A new entry opens as
-# an unsaved buffer (`today --draft`), so the file exists only once you save.
+# an unsaved buffer (`journal-draft`), so the file exists only once you save.
 sock="${XDG_RUNTIME_DIR:-/tmp}/projnotes-nvim.sock"
 app_id="org.phuniverse.projnotes"
 open_lua="require('plugins.notes.modules.journal').open()"

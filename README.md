@@ -34,7 +34,9 @@ Quarto, LaTeX and Markdown guides). Built for [Omarchy](https://omarchy.org)
 - **Tags organize everything.** A file is a node; its tags are the stimuli that
   activate it. The corpus is every knowledge file in `~/Master`, `~/Work`,
   `~/code` and `~/notes` (notes, Quarto, LaTeX, notebooks, code, reading PDFs),
-  chosen by each repo's `.gitignore` (`lib/corpus.py`). Tags are edges in
+  chosen by each repo's `.gitignore` (`lib/corpus.py`), minus the folders
+  listed in `~/notes/_tags/exclude.txt` (the dotfiles, the desktop setup and
+  the tools around it are listed there). Tags are edges in
   `~/notes/_tags/tags.tsv` with who set them: `me`, `claude` (the first pass,
   from the vocabulary) or `machine` (keywords written in a PDF). Your tags win;
   a file's own `categories:` count as yours. `~/notes/_tags/vocabulary.tsv`
@@ -128,6 +130,7 @@ notes-tag stats | export [dir]               coverage and degrees; the network a
 notes-communities --adopt                    a community file for every corpus folder
 project new | adopt | delete | promote | validate | archive | dormant   (legacy)
 journal-today                                today's journal (unsaved until you write it)
+journal-draft [date]                         a day's entry as it starts (template + carried tasks)
 pdf-open <pdf>                               open a PDF in the configured viewer
 ```
 

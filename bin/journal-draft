@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""journal-draft: print today's journal entry as it starts, without writing it.
+
+The template (~/journal/template.norg) with today's date and weekday, its
+"** Today" tasks prefilled with the open "( )" items of the most recent
+entry's "** Tomorrow" (if that entry is from the last three days). Neovim
+(plugins/notes/modules/journal.lua) opens it as an unsaved buffer, and
+treats a file with exactly this content as unwritten, so a day without
+writing leaves no file.
+
+  journal-draft [YYYY-MM-DD]
+"""
+import datetime as dt
+import re
+import sys
+from pathlib import Path
+
+JOURNAL = Path.home() / "journal"
+
+
+def section_items(path: Path, heading: str) -> list[str]:
+    """List the open tasks of a ``** heading`` section.
+
+    Parameters
+    ----------
+    path : Path
+        A journal entry.
+    heading : str
+        The section name, e.g. ``Tomorrow``.
+
+    Returns
+    -------
+    list of str
+        The text of each ``- ( )`` item with something written after it.
+    """
+    out, on = [], False
+    for line in path.read_text(errors="replace").splitlines():
+        if re.match(rf"^\*\* {heading}", line):
+            on = True
+            continue
+        if re.match(r"^\*+ ", line):
+            on = False
+        m = re.match(r"^[ \t]*- \( \) *(\S.*)$", line) if on else None
+        if m:
+            out.append(m.group(1))
+    return out
+
+
+def draft(day: dt.date) -> str:
+    """Build the entry for a day.
+
+    Parameters
+    ----------
+    day : datetime.date
+        The day of the entry.
+
+    Returns
+    -------
+    str
+        The filled template, with yesterday's (or the last three days')
+        open Tomorrow items as the first Today tasks.
+    """
+    text = (JOURNAL / "template.norg").read_text()
+    text = text.replace("{{date}}", day.isoformat()).replace("{{weekday}}", day.strftime("%A"))
+    carried = []
+    for back in (1, 2, 3):
+        prev = JOURNAL / (day - dt.timedelta(days=back)).strftime("%Y/%m/%d.norg")
+        if prev.exists():
+            carried = section_items(prev, "Tomorrow")
+            break
+    out, on, i = [], False, 0
+    for line in text.splitlines():
+        if line.startswith("** Today"):
+            on = True
+        elif re.match(r"^\*+ ", line):
+            on = False
+        m = re.match(r"^([ \t]*- \( \)) *$", line)
+        if on and m and i < len(carried):
+            line = f"{m.group(1)} {carried[i]}"
+            i += 1
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+if __name__ == "__main__":
+    when = dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else dt.date.today()
+    sys.stdout.write(draft(when))

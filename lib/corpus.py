@@ -1,7 +1,7 @@
 """The corpus: every file that holds knowledge, grouped into communities.
 
 Communities are folders: ~/Master/<N>sem/<COURSE>, ~/Master/Notes, ~/Work/<project>,
-~/code/<repo>. A file belongs to the community whose folder contains it; the
+~/code/<repo>, minus the folders listed in ~/notes/_tags/exclude.txt. A file belongs to the community whose folder contains it; the
 community is metadata of the file, never a tag.
 
 What counts: notes and documents (.norg .qmd .Rmd .md .tex .ipynb), code, and
@@ -65,6 +65,48 @@ class Community:
     sem: str = ""
 
 
+def excluded() -> list[Path]:
+    """Read the folders left out of the corpus.
+
+    They are listed in ~/notes/_tags/exclude.txt, one per line (``#``
+    starts a comment, ``~`` expands).
+
+    Returns
+    -------
+    list of Path
+        The excluded folders, resolved.
+    """
+    notes = Path(os.environ.get("NOTES_DIR") or HOME / "notes")
+    f = notes / "_tags" / "exclude.txt"
+    if not f.exists():
+        return []
+    out = []
+    for line in f.read_text().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            out.append(Path(os.path.expanduser(line)).resolve())
+    return out
+
+
+def is_excluded(p: Path, folders: list[Path] | None = None) -> bool:
+    """Tell whether a path is inside an excluded folder.
+
+    Parameters
+    ----------
+    p : Path
+        Any path.
+    folders : list of Path, optional
+        The excluded folders (default: read exclude.txt).
+
+    Returns
+    -------
+    bool
+        True when the path is one of the folders or below one.
+    """
+    p = Path(p).resolve()
+    return any(p == f or p.is_relative_to(f) for f in (excluded() if folders is None else folders))
+
+
 def slug_of(name: str) -> str:
     """Turn a folder name into a community id.
 
@@ -104,7 +146,8 @@ def community_roots() -> list[Community]:
         for p in sorted(base.iterdir()) if base.is_dir() else []:
             if p.is_dir() and not p.name.startswith("."):
                 out.append(Community(slug_of(p.name), p.name, p, "project"))
-    return out
+    skip = excluded()
+    return [c for c in out if not is_excluded(c.root, skip)]
 
 
 def _git_files(repo: Path) -> list[Path]:
@@ -341,7 +384,11 @@ def load(refresh: bool = True) -> list[dict]:
     # your own notes in ~/notes/<community>/ belong to that community too
     notes = Path(os.environ.get("NOTES_DIR") or HOME / "notes")
     roots = {c.slug: c for c in community_roots()}
+    skip = excluded()
     for d in sorted(x for x in notes.iterdir() if x.is_dir() and (x / "index.norg").exists()):
+        m = re.search(r"(?m)^path:\s*(\S.*)$", (d / "index.norg").read_text(errors="replace")[:2000])
+        if m and is_excluded(Path(os.path.expanduser(m.group(1).strip())), skip):
+            continue  # a community of an excluded folder (e.g. path: ~/dotfiles)
         c = roots.get(d.name, Community(d.name, d.name, d, "area"))
         for p in sorted(d.rglob("*.norg")):
             if p.name == "index.norg" or any(part.startswith(("_", ".")) for part in p.relative_to(d).parts):
