@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""notes-boox: what the Boox wrote, seen from the laptop.
+
+  notes-boox                       reading on the Boox: sources, pages, questions, reviews due
+  notes-boox questions [WHICH]     open questions (WHICH: a community or a source slug)
+  notes-boox questions --all       every question, with its state and next review
+  notes-boox check                 what doesn't match between the Boox's data and the laptop
+
+Read only: the Boox app writes ~/notes/_boox and inbox/phone, and nothing on the
+laptop writes _boox (so Syncthing never sees two writers). Handwritten questions
+show as "(handwritten)" with the PNG to open; the Boox's own recognizer fills in
+the text of questions written after 2026-12-07. The review schedule is the app's,
+worked out from _boox/review.tsv the same way.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import boox  # noqa: E402
+import notesys as ns  # noqa: E402
+
+B, D, Y, G, X = ("\033[1m", "\033[2m", "\033[33m", "\033[32m", "\033[0m") if sys.stdout.isatty() else ("",) * 5
+
+
+def ago(ts: float) -> str:
+    """Say how long ago a time was, in days.
+
+    Parameters
+    ----------
+    ts : float
+        A Unix time.
+
+    Returns
+    -------
+    str
+        ``today``, ``yesterday`` or ``N days ago``.
+    """
+    d = (dt.date.today() - dt.date.fromtimestamp(ts)).days
+    return "today" if d <= 0 else "yesterday" if d == 1 else f"{d} days ago"
+
+
+def plural(n: int, word: str) -> str:
+    """Write a count with its noun.
+
+    Parameters
+    ----------
+    n : int
+        The count.
+    word : str
+        The singular noun.
+
+    Returns
+    -------
+    str
+        ``1 question``, ``2 questions``.
+    """
+    return f"{n} {word}{'s' * (n != 1)}"
+
+
+def status() -> None:
+    """Print the sources on the Boox with their progress, then what is due."""
+    s = boox.summary()
+    if not s.sources:
+        print("nothing on the Boox yet: notes-shelf add PDF puts a source on its shelf")
+        return
+    last = max((x.synced for x in s.sources), default=0)
+    print(f"{B}On the Boox{X}" + (f"{D}  (last saved {ago(last)}){X}" if last else ""))
+    for x in sorted(s.sources, key=lambda x: (-x.synced, x.title)):
+        where = f"p. {x.last_page} of {x.pages}, {x.visited} seen" if x.pages else "not opened yet"
+        qs = x.questions
+        bits = [where]
+        if qs:
+            bits.append(f"{plural(len(x.open), 'open question')} of {len(qs)}")
+        notes = sum(not i.is_question for i in x.items)
+        if notes:
+            bits.append(plural(notes, "note"))
+        if x.highlights:
+            bits.append(plural(x.highlights, "highlight"))
+        bits.append("before ✓" if x.before else "before –")
+        bits.append("after ✓" if x.after else "after –")
+        flag = "" if x.on_shelf else f" {Y}(off the shelf){X}"
+        print(f"  {x.community:<10} {x.title[:56]}{flag}")
+        print(f"  {'':<10} {D}{' · '.join(bits)}{X}")
+        if x.sheet.exists():
+            print(f"  {'':<10} {D}{ns.tilde(x.sheet)}{X}")
+    print()
+    print(f"{B}Questions{X}  {len(s.open)} open · {s.answered} answered · {s.known} known")
+    if s.due:
+        print(f"  {G}{len(s.due)} due for review{X}" + (f" (the Boox takes {boox.PER_DAY} a day)" if len(s.due) > boox.PER_DAY else ""))
+    elif s.next_due:
+        print(f"  nothing due; next review {s.next_due}")
+    if s.open:
+        oldest = s.open[0][1].created[:10]
+        print(f"  oldest open question: {oldest} (notes-boox questions)")
+    n = len(boox.problems())
+    if n:
+        print(f"\n{Y}{plural(n, 'problem')}: notes-boox check{X}")
+
+
+def questions(which: str | None, every: bool) -> None:
+    """List questions, grouped by source.
+
+    Parameters
+    ----------
+    which : str or None
+        A community slug or a source slug; all sources when None.
+    every : bool
+        Every question with its state and next review, not only open ones.
+    """
+    log = boox.review_log()
+    shown = 0
+    for x in boox.sources():
+        if which and which not in (x.community, x.slug):
+            continue
+        qs = x.questions if every else x.open
+        if not qs:
+            continue
+        print(f"{B}{x.title}{X} {D}({x.community}){X}")
+        for q in qs:
+            state = ""
+            if every:
+                if q.status == "answered":
+                    p = boox.plan(q, log.get(q.id, []))
+                    state = f"{'known' if p.known else 'answered'}, next {p.due}"
+                else:
+                    state = {"open": "open", "nothere": "the text doesn't answer it"}.get(q.status, q.status)
+                state = f"  {D}[{state}]{X}"
+            print(f"  - {q.label}  {D}{q.where}{X}{state}")
+            if q.ink and q.label == "(handwritten)":
+                print(f"    {D}{ns.tilde(ns.NOTES / q.ink)}{X}")
+            if q.passage:
+                print(f"    {D}> {q.passage[:110]}{'…' * (len(q.passage) > 110)}{X}")
+            shown += 1
+        print()
+    if not shown:
+        print("no questions" + (f" for {which}" if which else "") + (" open" if not every else ""))
+
+
+def check() -> None:
+    """Print what doesn't match between the Boox's data and the laptop; exit 1 if anything."""
+    found = boox.problems()
+    if not found:
+        print("the Boox's data and the laptop agree")
+        return
+    for line in found:
+        print(f"- {line}")
+    sys.exit(1)
+
+
+def main() -> None:
+    """Parse the command line and run the command."""
+    ap = argparse.ArgumentParser(prog="notes-boox", description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd")
+    q = sub.add_parser("questions")
+    q.add_argument("which", nargs="?")
+    q.add_argument("--all", action="store_true")
+    sub.add_parser("check")
+    sub.add_parser("status")
+    args = ap.parse_args()
+    if args.cmd == "questions":
+        questions(args.which, args.all)
+    elif args.cmd == "check":
+        check()
+    else:
+        status()
+
+
+if __name__ == "__main__":
+    main()

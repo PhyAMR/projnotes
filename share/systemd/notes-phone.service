@@ -1,0 +1,10 @@
+[Unit]
+Description=Turn phone captures into inbox notes (OCR for photos), then offer the filing window
+
+[Service]
+Type=oneshot
+Nice=10
+# text still being typed on the phone is waited for (up to 15 min)
+ExecStart=%h/.local/bin/notes-phone convert --wait
+ExecStart=%h/.local/bin/notes-file --arrived
+TimeoutStartSec=20min

@@ -2,7 +2,8 @@
 """notes-file: file everything that arrives, one item at a time.
 
 What arrives: PDFs in ~/Downloads, notes in ~/notes/inbox (Super+N), and
-phone captures in ~/notes/inbox/phone. For each one you decide where it goes
+phone captures in ~/notes/inbox/phone (text and photos are turned into inbox
+notes first, photos with their OCR text: notes-phone). For each one you decide where it goes
 (a community), what kind it is and how it is tagged (at least one tag), and it is
 moved there: PDFs into the community's <path>/sources/<kind>/, notes into
 ~/notes/<community>/. The community's Log gets a line, PDF tags go to ~/notes/_tags/tags.tsv (yours: source me),
@@ -37,6 +38,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import capture  # noqa: E402
 import notesys as ns  # noqa: E402
 import pdftags  # noqa: E402
 
@@ -88,9 +90,24 @@ def rule(title: str = "") -> None:
 
 
 # ------------------------------------------------------------ communities, tags, names
-def pick_community(item_hint: str = "") -> ns.Community:
-    communities = ns.communities()
-    lines = [f"{h.slug:<10} {h.status:<8} {h.title}" for h in communities] + ["+new      create a new community"]
+def pick_community(item_hint: str = "", guess: str = "") -> ns.Community:
+    """Ask which community something goes to.
+
+    Parameters
+    ----------
+    item_hint : str, optional
+        Added to the header.
+    guess : str, optional
+        A community slug offered first (the owner of the note's source).
+
+    Returns
+    -------
+    Community
+        The chosen community, possibly a new one.
+    """
+    communities = sorted(ns.communities(), key=lambda h: h.slug != guess)  # stable: the guess first
+    lines = [f"{h.slug:<10} {h.status:<8} {h.title}" + ("   (its source)" if h.slug == guess else "")
+             for h in communities] + ["+new      create a new community"]
     while True:
         picked = fzf(lines, "community", header=f"Where does it go?{(' ' + item_hint) if item_hint else ''}")
         if not picked:
@@ -186,6 +203,11 @@ def file_note(note: Path, community: ns.Community, title: str, tags: list[str], 
         fields["source"] = source
     text = ns.set_meta(text, **fields)
     dest = ns.unique(community.folder / f"{ns.slugify(title, 8)}.norg")
+    for img in capture.attachments(note):  # photos travel with their note: media/ stays relative
+        target = ns.unique(community.folder / "media" / img.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(img), target)
+        text = text.replace(f".image media/{img.name}", f".image media/{target.name}")
     dest.write_text(text)
     note.unlink()
     ns.forget_snooze(note)
@@ -324,76 +346,98 @@ def handle_pdf(pdf: Path, n: int, total: int, then_open: bool) -> str:
         return "filed"
 
 
+def show_images(note: Path) -> subprocess.Popen | None:
+    imgs = capture.attachments(note)
+    if not imgs or not shutil.which("imv") or os.environ.get("NOTES_FILE_DRY"):
+        return None
+    return subprocess.Popen(["imv", *map(str, imgs)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def trash_note(note: Path) -> None:
+    for img in capture.attachments(note):
+        ns.trash(img)
+    ns.trash(note)
+    ns.forget_snooze(note)
+
+
+class Again(Exception):
+    pass
+
+
 def handle_note(note: Path, n: int, total: int) -> str:
     snoozed_before = ns.snoozes().get(str(note), {}).get("times", 0) > 0
     while True:
         preview_note(note, n, total)
-        empty = is_empty(note)
-        opts = [("trash", "move to the Trash (it's empty)")] if empty else []
-        opts += [("file", "into a community (choose community, title, tags)"), ("edit", "open it in nvim first, then come back")]
-        if not empty:
-            opts.append(("trash", "move to the Trash"))
-        if not snoozed_before:
-            opts.append(("later", "snooze until tomorrow (once)"))
-        opts.append(("quit", "stop; it stays in the queue"))
-        act = choose("action", opts, header=note.name)
-        if act == "quit":
-            raise Quit
-        if act == "edit":
-            subprocess.run(["nvim", str(note)])
+        viewer = show_images(note)  # a photo note shows its photo while you decide
+        try:
+            return note_action(note, snoozed_before)
+        except Again:
             continue
-        if act == "later":
-            ns.snooze(note)
-            return "later"
-        if act == "trash":
-            ns.trash(note)
-            ns.forget_snooze(note)
-            print(f"{Y}moved to the Trash{X}")
-            return "trash"
-        community = pick_community()
-        title = ask("Title: ", default_title(note)) or note.stem
-        tags = pick_tags([], community)
-        dest = file_note(note, community, title, tags)
-        print(f"{G}→ {ns.tilde(dest)}{X}")
-        return "filed"
+        finally:
+            if viewer:
+                viewer.terminate()
 
 
-def handle_capture(p: Path, kind: str, n: int, total: int) -> str:
-    """Phone captures: text becomes an inbox note; photos go into the community with a capture note."""
-    if kind == "text":
-        note = ns.unique(ns.NOTES / "inbox" / f"{time.strftime('%Y%m%d-%H%M%S')}.norg")
-        body = p.read_text(errors="replace").strip()
-        note.write_text(f"@document.meta\ntitle: {note.stem}\ntype: capture\nauthor: me\nsource: phone\n"
-                        f"categories: []\ncreated: {ns.today()}\nupdated: {ns.today()}\n@end\n\n* \n  "
-                        + body.replace("\n", "\n  ") + "\n")
-        p.unlink()
-        return handle_note(note, n, total)
-    rule(f"{n}/{total}  PHOTO  {ns.tilde(p)}")
-    viewer = subprocess.Popen(["imv", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) \
-        if shutil.which("imv") else None
-    try:
-        act = choose("action", [("file", "into a community, with a note"), ("trash", "move to the Trash"),
-                                ("quit", "stop; it stays in the queue")], header=p.name)
-    finally:
-        if viewer:
-            viewer.terminate()
+def note_action(note: Path, snoozed_before: bool) -> str:
+    empty = is_empty(note)
+    opts = [("trash", "move to the Trash (it's empty)")] if empty else []
+    opts += [("file", "into a community (choose community, title, tags)"), ("edit", "open it in nvim first, then come back")]
+    if not empty:
+        opts.append(("trash", "move to the Trash"))
+    if not snoozed_before:
+        opts.append(("later", "snooze until tomorrow (once)"))
+    opts.append(("quit", "stop; it stays in the queue"))
+    act = choose("action", opts, header=note.name)
+    if act == "quit":
+        raise Quit
+    if act == "edit":
+        subprocess.run(["nvim", str(note)])
+        raise Again
+    if act == "later":
+        ns.snooze(note)
+        return "later"
+    if act == "trash":
+        trash_note(note)
+        print(f"{Y}moved to the Trash{X}")
+        return "trash"
+    community = pick_community(guess=source_community(note))
+    title = ask("Title: ", default_title(note)) or note.stem
+    tags = pick_tags([], community)
+    dest = file_note(note, community, title, tags)
+    print(f"{G}→ {ns.tilde(dest)}{X}")
+    return "filed"
+
+
+def handle_capture(p: Path, n: int, total: int) -> str:
+    """Phone text and photos: make the inbox note now (OCR for photos), then file it as a note."""
+    if p.parent != capture.PHONE:  # --one on a photo or text file elsewhere
+        print(f"{Y}{ns.tilde(p)}: only PDFs, inbox notes and phone captures (~/notes/inbox/phone) are filed{X}")
+        return "skipped"
+    if capture.kind_of(p) in ("photo", "text"):
+        print(f"{D}reading {p.name} …{X}")
+        note = capture.convert(p)
+        if not note:  # the watcher got there first; the note comes up in the next round
+            return "skipped"
+        p = note
+    return handle_note(p, n, total)
+
+
+def handle_other(p: Path, n: int, total: int) -> str:
+    """A phone file that is neither text, photo nor PDF: it can only move out or go."""
+    rule(f"{n}/{total}  FILE  {ns.tilde(p)}")
+    print(f"  {D}{p.stat().st_size // 1024} KB, not a note, photo or PDF{X}")
+    act = choose("action", [("other", "move to ~/Documents/…"), ("trash", "move to the Trash"),
+                            ("quit", "stop; it stays in the queue")], header=p.name)
     if act == "quit":
         raise Quit
     if act == "trash":
         ns.trash(p)
         return "trash"
-    community = pick_community()
-    title = ask("What is it? (title): ") or p.stem
-    tags = pick_tags([], community)
-    media = ns.unique(community.folder / "media" / f"{time.strftime('%Y%m%d')}-{ns.slugify(title, 5)}{p.suffix.lower()}")
-    media.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(p), media)
-    note = ns.unique(community.folder / f"{ns.slugify(title, 8)}.norg")
-    note.write_text(ns.fill("note", title=title, community=community.slug, tags=", ".join(tags),
-                            body=f".image media/{media.name}"))
-    ns.log(community, f"filed photo {{:{note.stem}:}}[{title}]")
-    print(f"{G}→ {ns.tilde(note)}{X}")
-    return "filed"
+    dest = move_elsewhere(p)
+    if not dest:
+        raise Quit
+    print(f"{G}→ {ns.tilde(dest)}{X}")
+    return "other"
 
 
 def open_pdf(p: Path) -> None:
@@ -423,8 +467,10 @@ def run(items: list[ns.Item], then_open: bool = False) -> None:
                 r = handle_pdf(it.path, n, total, then_open)
             elif it.kind == "note":
                 r = handle_note(it.path, n, total)
+            elif it.kind == "other":
+                r = handle_other(it.path, n, total)
             else:
-                r = handle_capture(it.path, it.kind, n, total)
+                r = handle_capture(it.path, n, total)
             done[r] = done.get(r, 0) + 1
     except (Quit, KeyboardInterrupt):
         print(f"\n{Y}Stopped. {len(ns.queue())} item(s) still wait; Super+Alt+I continues.{X}")
@@ -470,6 +516,47 @@ def settle(paths: list[Path], wait: float = 2.0, limit: float = 60) -> None:
         time.sleep(wait)
 
 
+def from_phone(note: Path) -> bool:
+    """Tell whether an inbox note came from the phone or the Boox.
+
+    Parameters
+    ----------
+    note : Path
+        An inbox note.
+
+    Returns
+    -------
+    bool
+        True for captures (``via: phone|boox``; ``source: phone`` before 2026-12-07).
+    """
+    m = ns.read_meta(note)
+    return m.get("via") in ("phone", "boox") or m.get("source") == "phone"
+
+
+def source_community(note: Path) -> str:
+    """Find the community a note belongs to from what it is about.
+
+    A capture made while reading names its reading card (``reading:``) or the
+    PDF (``source:``); either one has an owner.
+
+    Parameters
+    ----------
+    note : Path
+        An inbox note.
+
+    Returns
+    -------
+    str
+        The community slug, empty when the note names neither or nobody owns it.
+    """
+    m = ns.read_meta(note)
+    for p in (ns.NOTES / m["reading"] if m.get("reading") else None,
+              ns.expand(m["source"]) if m.get("source", "phone") != "phone" else None):
+        if p and (h := ns.community_for(p)):
+            return h.slug
+    return ""
+
+
 def arrived() -> None:
     seen_f = ns.STATE / "notified.json"
     try:
@@ -477,7 +564,8 @@ def arrived() -> None:
     except (OSError, ValueError):
         seen = set()
     q = ns.queue()
-    new = [i for i in q if str(i.path) not in seen and i.kind in ("pdf", "photo", "text")]
+    new = [i for i in q if str(i.path) not in seen and (i.kind != "note" or from_phone(i.path))
+           and not (i.kind == "text" and not capture.settled(i.path))]  # still being typed on the phone
     if not new:
         return
     settle([i.path for i in new])
@@ -531,6 +619,8 @@ def main() -> None:
         if not community:
             sys.exit(f"no community {a.community!r}; notes-communities --list shows them")
         tags = [t.strip() for t in a.tags.split(",") if t.strip()]
+        if p.parent == capture.PHONE and capture.kind_of(p) in ("photo", "text"):
+            p = capture.convert(p) or sys.exit(f"{a.file} was already converted (see ~/notes/inbox)")
         if p.suffix.lower() == ".pdf":
             info = pdftags.tag_one(p)
             dest = file_pdf(p, community, a.kind, tags or info.get("tags") or [], a.name or suggest_name(info, p), info, a.card)
@@ -545,8 +635,8 @@ def main() -> None:
         return
     if a.one:
         p = ns.expand(a.one).resolve()
-        kind = "pdf" if p.suffix.lower() == ".pdf" else "note" if p.suffix == ".norg" else \
-            "photo" if p.suffix.lower() in ns.PHOTO else "text"
+        kind = "pdf" if p.suffix.lower() == ".pdf" else \
+            "note" if p.suffix == ".norg" and p.parent != capture.PHONE else capture.kind_of(p)
         run([ns.Item(p, kind)], then_open=a.then_open)
         return
     run(ns.queue())

@@ -1,10 +1,8 @@
 [Unit]
-Description=Watch Downloads and the phone inbox for things to file (notes-file)
+Description=Watch Downloads for PDFs to file (notes-file)
 
 [Path]
 PathChanged=%h/Downloads
-PathChanged=%h/notes/inbox/phone
-MakeDirectory=yes
 
 [Install]
 WantedBy=default.target

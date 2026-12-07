@@ -31,6 +31,11 @@ Quarto, LaTeX and Markdown guides). Built for [Omarchy](https://omarchy.org)
   reading card. A new PDF in Downloads opens the window by itself (not during a
   study-pomodoro focus block), `pdf-open` files a Downloads PDF before showing
   it, and a 19:00 round opens the window if anything waits.
+- **Phone.** Syncthing carries `~/notes` to an Android phone to read, and
+  brings back what you write or photograph in `inbox/phone`. Text becomes an
+  inbox note; a photo becomes a note with the photo and, when OCR is sure of
+  it, its text marked as a machine transcription. OCR is OCRia-nano-1, a small
+  model that runs on the CPU (Tesseract without it). No LLM is involved.
 - **Tags organize everything.** A file is a node; its tags are the stimuli that
   activate it. The corpus is every knowledge file in `~/Master`, `~/Work`,
   `~/code` and `~/notes` (notes, Quarto, LaTeX, notebooks, code, reading PDFs),
@@ -46,7 +51,8 @@ Quarto, LaTeX and Markdown guides). Built for [Omarchy](https://omarchy.org)
 - **Journal layer.** Each journal day has its own tag list (`categories:`),
   kept apart from the files: days are a second, time-stamped layer.
 - **Map and export.** `notes-map` draws it all in `~/notes/_map/map.html` (the
-  exam-session look). "folders" off leaves only files and the tags that
+  exam-session look), one self-contained file that also works offline on the
+  phone. "folders" off leaves only files and the tags that
   activate them. `notes-tag export` writes the network for analysis (CSV and
   GraphML: files and days on one side, tags on the other).
 
@@ -79,6 +85,110 @@ return {
 
 With `dev = { path = "~/code", patterns = { "PhyAMR" }, fallback = true }` in
 lazy's `setup`, the local checkout is used when present and GitHub otherwise.
+
+## Phone (Android)
+
+The phone gets all of `~/notes` except the git history: read anything there,
+and write captures into `inbox/phone`. Git stays on the laptop.
+
+On the laptop, once:
+
+```bash
+sudo pacman -S syncthing
+notes-phone ocr-setup  # OCRia-nano-1 for photos, in ~/.local/share/notes-ocr (~95 MB)
+notes-phone setup    # start Syncthing, share ~/notes as "notes", show this laptop's ID as a QR code
+notes-phone pair     # with the phone in hand: accept it and share the folder with it
+notes-phone status   # connected?, % in sync, sync conflicts, captures waiting
+```
+
+`setup` writes `~/notes/.stignore` (`.git` and `_map/network` stay on the
+laptop) and keeps whatever the phone deletes or overwrites for 30 days in
+`~/notes/.stversions`.
+
+On the phone, once:
+
+1. **Syncthing**, one of:
+   - the official binary in [Termux](https://termux.dev) (`pkg install syncthing`,
+     with Termux:Boot to start it at boot): no third-party app;
+   - the Syncthing-Fork app: easier, but its 2026 maintainer handover is
+     [disputed](https://www.heise.de/en/news/Key-handover-in-the-dark-Syncthing-fork-community-raises-alarm-11107337.html).
+
+   Add the laptop (scan the code from `setup`), run `notes-phone pair` on the
+   laptop, then accept the folder "notes" on the phone and give it a place
+   such as `Internal storage/notes`.
+2. **[Markor](https://f-droid.org/packages/net.gsantner.markor/)** (F-Droid):
+   notebook folder = that folder; `index.norg` is the home page. Check first
+   that it opens `.norg` files (as plain text is enough).
+3. Optional: Markor's QuickNote file at `notes/inbox/phone/quicknote.md`, so a
+   quick note goes straight to the laptop's inbox.
+
+What happens to a capture (`notes-phone.path` watches `inbox/phone`):
+
+- **Text** (`.txt`, `.md`, `.norg`) becomes `~/notes/inbox/<time>.norg`
+  (`via: phone`) once it has been left unchanged for 3 minutes, since Markor
+  saves while you type. Markdown headings, lists, tasks, links and bold become Norg.
+  A `.norg` capture keeps its own meta block: one that names what it is about
+  (`source:` the PDF, `page:`, `reading:` its card) keeps it, and the filing
+  window offers that source's community first.
+- **Photos** become a note that shows the photo, which moves to `inbox/media/`
+  turned upright, at most 2400 px wide, with its EXIF data (location, camera)
+  stripped; the copy from the phone goes to the laptop's Trash. When OCR is
+  confident (4 words or more, at 70 % or more), the note gets a *Machine
+  transcription* section, inside a code block; below that bar the note says
+  no text was kept. `notes-phone ocr photo.jpg` shows what OCR reads without
+  changing anything.
+
+  OCR is [OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)
+  (LlamaIndex, 8 M parameters, about 0.3 s a photo on the CPU, run through
+  [liteparse](https://github.com/run-llama/liteparse)), installed by
+  `notes-phone ocr-setup` in its own environment, off PATH, since its `lit`
+  command would clash with LLVM's. It finds the script by itself, so Italian
+  and Spanish accents come through, and it reads neat handwriting; it is not
+  meant for hard cursive, and math comes out partly wrong. A photo saved
+  sideways is read turned round too. Without it, or with
+  `NOTES_OCR_ENGINE=tesseract`, Tesseract reads the photo (60 % bar;
+  `NOTES_OCR_LANGS`, default `eng+ita+spa`, whichever are installed).
+- **PDFs and anything else** stay in `inbox/phone` for `notes-file`.
+- **From the Boox:** captures named `boox-…` get `via: boox`. A pen page is
+  titled by its time (`pen note 2026-12-07 21:00`), not by its OCR, because
+  OCR misreads handwriting even when confident (85 % on a Boox page that read
+  "obout" for "about"); the transcription is still added, marked as unchecked.
+
+Then the filing window offers it like any inbox note, with the photo open
+beside it. Filing a photo note moves its photos to `<community>/media/`.
+
+- **The map on the phone:** open `_map/map.html` from a file manager in Chrome or
+  Firefox. The graph library is inside the file, so it works offline; fonts
+  come from Google Fonts when online, and otherwise the phone's own serif and
+  monospace are used.
+- **Sync conflicts:** when a file changes on both sides between two syncs,
+  Syncthing keeps the other version as `name.sync-conflict-….norg`.
+  `notes-phone status` and `index.norg` list these copies; they stay out of the
+  search, the tags and the map until you merge and delete them.
+
+## The Boox, from the laptop
+
+The Boox app writes `~/notes/_boox` and `inbox/phone`, and nothing on the
+laptop writes `_boox`. The laptop reads it:
+
+```bash
+notes-boox                  # sources being read: page, open questions, Before/After, reviews due
+notes-boox questions pmls   # open questions of a community (or of one source, by its slug)
+notes-boox questions --all  # every question, its state and its next review
+notes-boox check            # what doesn't match: shelf entries, missing ink, conflicts
+```
+
+- **The home page** (`index.norg`) gets an *On the Boox* section (reviews due,
+  open questions, the sources being read, each linking its sheet), and each
+  community line counts the questions still open on the Boox. A reading card
+  without a synthesis links the Boox's After page when you wrote one there: the
+  claim, method and what you don't get are the synthesis's first draft.
+- **Search** finds the sheets (`_boox/sources/*.norg`, type `reading-notes`).
+- **Reviews** follow the app's schedule, worked out from `_boox/review.tsv`
+  the same way (1, 3, 7, 16, 35, 75 days; known after three days recalled in a
+  row), so both sides agree on what is due.
+- Handwritten questions show as *(handwritten)* with the PNG to open; the
+  Boox's recognizer gives the text of questions written since 2026-12-07.
 
 ## Configure
 
@@ -128,6 +238,10 @@ notes-tag review [community]                 your pass: keep / edit each file's 
 notes-tag show <path> | set <path> "a, b"    one file's tags (set: yours)
 notes-tag stats | export [dir]               coverage and degrees; the network as CSV/GraphML
 notes-communities --adopt                    a community file for every corpus folder
+notes-phone setup | pair [ID] | status       Syncthing for the phone (see Phone)
+notes-phone convert [--wait] | ocr <img>…    phone captures → inbox notes; try OCR on images
+notes-phone ocr-setup                        install OCRia-nano-1 for photo OCR (else Tesseract)
+notes-boox [questions [WHICH] | check]       what the Boox wrote: reading, questions, reviews
 project new | adopt | delete | promote | validate | archive | dormant   (legacy)
 journal-today                                today's journal (unsaved until you write it)
 journal-draft [date]                         a day's entry as it starts (template + carried tasks)
@@ -147,4 +261,9 @@ Logs: `~/.local/state/projnotes/`. Index cache: `~/.cache/notes-index/index.json
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). `share/notes-map/vendor/force-graph.min.js` is
+[force-graph](https://github.com/vasturiano/force-graph) 1.52.0, MIT
+([its license](share/notes-map/vendor/force-graph.LICENSE)). OCRia-nano-1,
+which `notes-phone ocr-setup` downloads and this repository doesn't ship, has
+its own license (OCRia-nano-1 Model License, based on Open RAIL-M): free for
+personal and research use; liteparse is Apache-2.0.

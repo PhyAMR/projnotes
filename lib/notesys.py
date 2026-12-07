@@ -518,12 +518,12 @@ class Item:
     path : Path
         The file.
     kind : str
-        pdf, note, photo or text.
+        pdf, note, photo, text or other.
     snoozed : bool
         True while it is snoozed.
     """
     path: Path
-    kind: str          # pdf | note | photo | text
+    kind: str          # pdf | note | photo | text | other
     snoozed: bool = False
 
 
@@ -587,6 +587,7 @@ def forget_snooze(p: Path) -> None:
 
 PARTIAL = (".part", ".crdownload", ".download", ".tmp")
 PHOTO = (".jpg", ".jpeg", ".png", ".heic", ".webp")
+PHONE_TEXT = (".txt", ".md", ".markdown", ".norg")
 
 
 def queue(include_snoozed: bool = False) -> list[Item]:
@@ -615,8 +616,9 @@ def queue(include_snoozed: bool = False) -> list[Item]:
     for p in sorted(inbox.glob("*.norg")):
         items.append(Item(p, "note"))
     for p in sorted((inbox / "phone").glob("*")) if (inbox / "phone").is_dir() else []:
-        if p.is_file() and not p.name.startswith("."):
-            kind = "photo" if p.suffix.lower() in PHOTO else "pdf" if p.suffix.lower() == ".pdf" else "text"
+        if p.is_file() and not p.name.startswith((".", "~")):  # Syncthing temp files are hidden
+            suf = p.suffix.lower()
+            kind = "photo" if suf in PHOTO else "pdf" if suf == ".pdf" else "text" if suf in PHONE_TEXT else "other"
             items.append(Item(p, kind))
     for it in items:
         e = s.get(str(it.path))

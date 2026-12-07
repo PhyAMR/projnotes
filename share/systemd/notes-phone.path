@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the phone inbox (~/notes/inbox/phone) for captures
+
+[Path]
+PathChanged=%h/notes/inbox/phone
+MakeDirectory=yes
+
+[Install]
+WantedBy=default.target

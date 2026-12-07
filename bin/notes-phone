@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""notes-phone: the phone side of ~/notes (Syncthing, captures, OCR).
+
+  notes-phone setup            Syncthing on this laptop: start it, share ~/notes
+                               as the folder "notes" (no .git), show this laptop's ID
+  notes-phone pair [ID]        accept the phone and share ~/notes with it
+  notes-phone status           Syncthing, the phone, sync conflicts, captures waiting
+  notes-phone convert [--wait] turn phone captures into inbox notes (the watcher runs
+                               this); --wait waits for text still being typed
+  notes-phone ocr IMAGE…       print what OCR reads in a photo; nothing changes
+  notes-phone ocr-setup        install OCRia-nano-1 (liteparse and the model, ~95 MB)
+                               in ~/.local/share/notes-ocr; run again to repair it
+
+Captures: text (.txt/.md/.norg) and photos written to ~/notes/inbox/phone on
+the phone become ~/notes/inbox/<time>.norg on the laptop (via: phone),
+photos with a "Machine transcription" (OCRia-nano-1, or Tesseract when it
+isn't installed; only when it is confident). PDFs stay there for notes-file.
+Then the filing window takes over.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import capture  # noqa: E402
+import notesys as ns  # noqa: E402
+
+FOLDER_ID = "notes"
+STIGNORE = """// Syncthing ignore list for ~/notes (laptop side; written by notes-phone setup).
+// The phone gets everything else: notes, index.norg, the map, the inbox.
+.git
+_map/network
+"""
+LITEPARSE, OCRIA = "liteparse==2.22.0", "ocria-nano@1.0.1"   # pinned: the version tested here
+B, D, G, Y, R, X = "\033[1m", "\033[2m", "\033[32m", "\033[33m", "\033[31m", "\033[0m"
+
+
+# ------------------------------------------------------------ Syncthing API
+def config_file() -> Path | None:
+    """Find Syncthing's config.xml.
+
+    Returns
+    -------
+    Path or None
+        The first that exists of the state and config locations.
+    """
+    for d in (os.environ.get("XDG_STATE_HOME") or ns.HOME / ".local/state",
+              os.environ.get("XDG_CONFIG_HOME") or ns.HOME / ".config"):
+        f = Path(d) / "syncthing" / "config.xml"
+        if f.exists():
+            return f
+    return None
+
+
+def api(method: str, path: str, body: object = None) -> object:
+    """Call Syncthing's REST API with the key from its config.
+
+    Parameters
+    ----------
+    method : str
+        GET, PUT, PATCH, POST or DELETE.
+    path : str
+        E.g. ``/rest/system/status``.
+    body : object, optional
+        Sent as JSON.
+
+    Returns
+    -------
+    object
+        The decoded JSON reply (None when empty).
+    """
+    f = config_file()
+    if not f:
+        raise SystemExit("Syncthing has no config yet: run  notes-phone setup")
+    gui = ET.parse(f).getroot().find("gui")
+    addr = gui.findtext("address", "127.0.0.1:8384")
+    scheme = "https" if gui.get("tls") == "true" else "http"
+    req = urllib.request.Request(f"{scheme}://{addr}{path}", method=method,
+                                 headers={"X-API-Key": gui.findtext("apikey", ""), "Content-Type": "application/json"},
+                                 data=json.dumps(body).encode() if body is not None else None)
+    with urllib.request.urlopen(req, timeout=10) as r:
+        raw = r.read()
+    return json.loads(raw) if raw.strip() else None
+
+
+def running() -> bool:
+    """Tell whether Syncthing answers.
+
+    Returns
+    -------
+    bool
+        True when the REST API replies.
+    """
+    try:
+        api("GET", "/rest/system/ping")
+        return True
+    except (OSError, urllib.error.URLError, SystemExit, ET.ParseError):
+        return False
+
+
+def folder() -> dict | None:
+    """Read the "notes" folder's config.
+
+    Returns
+    -------
+    dict or None
+        The folder, or None when it isn't set up.
+    """
+    try:
+        return api("GET", f"/rest/config/folders/{FOLDER_ID}")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def my_id() -> str:
+    """Read this laptop's Syncthing device ID.
+
+    Returns
+    -------
+    str
+        The ID.
+    """
+    return api("GET", "/rest/system/status")["myID"]
+
+
+def show_id() -> None:
+    """Print this laptop's device ID, also as a QR code for the phone to scan."""
+    me = my_id()
+    print(f"\nThis laptop's Syncthing ID:\n  {B}{me}{X}\n")
+    if shutil.which("qrencode"):
+        subprocess.run(["qrencode", "-t", "ansiutf8", "-m", "2", me])
+
+
+# ------------------------------------------------------------ commands
+def setup() -> None:
+    """Start Syncthing and share ~/notes as the folder "notes"."""
+    if not shutil.which("syncthing"):
+        sys.exit("Syncthing isn't installed:  sudo pacman -S syncthing")
+    if not config_file():  # first run: keys and config, without the ~/Sync default folder
+        subprocess.run(["syncthing", "generate", "--no-default-folder"], check=True,
+                       stdout=subprocess.DEVNULL)
+    subprocess.run(["systemctl", "--user", "enable", "--now", "syncthing.service"], check=True)
+    for _ in range(60):
+        if running():
+            break
+        time.sleep(0.5)
+    else:
+        sys.exit("Syncthing didn't answer; see  journalctl --user -u syncthing")
+    ign = ns.NOTES / ".stignore"
+    if not ign.exists():
+        ign.write_text(STIGNORE)
+        print(f"wrote {ns.tilde(ign)} (.git and the network export stay on the laptop)")
+    if folder():
+        print(f"{G}~/notes is already shared as \"{FOLDER_ID}\"{X}")
+    else:
+        f = api("GET", "/rest/config/defaults/folder")
+        f.update(id=FOLDER_ID, label="notes", path=str(ns.NOTES), type="sendreceive", fsWatcherEnabled=True,
+                 versioning={"type": "trashcan", "params": {"cleanoutDays": "30"},
+                             "cleanupIntervalS": 3600, "fsPath": "", "fsType": "basic"})
+        api("PUT", f"/rest/config/folders/{FOLDER_ID}", f)
+        print(f"{G}~/notes is shared as \"{FOLDER_ID}\"{X}: send and receive; files the phone deletes or "
+              "overwrites are kept 30 days in ~/notes/.stversions")
+    show_id()
+    print("On the phone: add this device (scan the code), then run  notes-phone pair  here.")
+
+
+def pair(device: str | None) -> None:
+    """Add the phone and share the notes folder with it.
+
+    Parameters
+    ----------
+    device : str or None
+        The phone's device ID; without it, wait for the phone to ask.
+    """
+    if not running():
+        sys.exit("Syncthing isn't running: notes-phone setup")
+    if not folder():
+        sys.exit("~/notes isn't shared yet: notes-phone setup")
+    name = "phone"
+    if not device:
+        print("Waiting for the phone to connect (add this laptop on the phone first) … Ctrl-C stops")
+        show_id()
+        while True:
+            pend = api("GET", "/rest/cluster/pending/devices") or {}
+            if pend:
+                break
+            time.sleep(3)
+        ids = list(pend)
+        for i, d in enumerate(ids, 1):
+            print(f"  {i}. {pend[d].get('name') or '?'}  {d}  from {pend[d].get('address', '?')}")
+        pick = input(f"Add which one? [1-{len(ids)}, empty = none] ").strip()
+        if not pick.isdigit() or not 1 <= int(pick) <= len(ids):
+            sys.exit("Nothing added.")
+        device = ids[int(pick) - 1]
+        name = pend[device].get("name") or name
+    dev = api("GET", "/rest/config/defaults/device")
+    dev.update(deviceID=device, name=name)
+    api("PUT", f"/rest/config/devices/{device}", dev)
+    f = folder()
+    if device not in {d["deviceID"] for d in f["devices"]}:
+        api("PATCH", f"/rest/config/folders/{FOLDER_ID}",
+            {"devices": f["devices"] + [{"deviceID": device, "introducedBy": "", "encryptionPassword": ""}]})
+    print(f"{G}Added {name} and shared ~/notes with it.{X} On the phone, accept the folder \"notes\" "
+          "and give it a folder (e.g. Internal storage/notes).")
+
+
+def status() -> None:
+    """Print how Syncthing, the phone and the captures stand."""
+    waiting = capture.pending()
+    conflicts = sorted(p for p in ns.NOTES.rglob("*.sync-conflict-*") if ".git" not in p.parts
+                       and ".stversions" not in p.parts)
+    if not shutil.which("syncthing"):
+        print(f"{Y}Syncthing isn't installed{X} (sudo pacman -S syncthing; then notes-phone setup)")
+    elif not running():
+        print(f"{Y}Syncthing isn't running{X} (notes-phone setup starts it)")
+    else:
+        f = folder()
+        if not f:
+            print(f"{Y}~/notes isn't shared yet{X} (notes-phone setup)")
+        else:
+            st = api("GET", f"/rest/db/status?folder={FOLDER_ID}")
+            print(f"folder notes: {st.get('state')}, {st.get('localFiles')} files, "
+                  f"{st.get('needFiles', 0)} to fetch")
+            conns = (api("GET", "/rest/system/connections") or {}).get("connections", {})
+            seen = api("GET", "/rest/stats/device") or {}
+            names = {d["deviceID"]: d.get("name") or d["deviceID"][:7]
+                     for d in api("GET", "/rest/config/devices")}
+            me = my_id()
+            phones = [d["deviceID"] for d in f["devices"] if d["deviceID"] != me]
+            if not phones:
+                print(f"{Y}no phone yet{X} (notes-phone pair)")
+            for d in phones:
+                c = conns.get(d, {})
+                last = (seen.get(d, {}).get("lastSeen") or "never")[:16].replace("T", " ")
+                state = f"{G}connected{X}" if c.get("connected") else f"{D}offline, last seen {last}{X}"
+                comp = api("GET", f"/rest/db/completion?folder={FOLDER_ID}&device={d}") or {}
+                print(f"  {names.get(d, d[:7])}: {state}, {comp.get('completion', 0):.0f}% in sync")
+    print(f"captures waiting to become notes: {len(waiting)}")
+    if capture.engine() == "ocria":
+        print("OCR: OCRia-nano-1")
+    else:
+        print(f"OCR: Tesseract {D}(notes-phone ocr-setup installs OCRia-nano-1, which reads far more){X}")
+    if conflicts:
+        print(f"{R}sync conflicts ({len(conflicts)}):{X} both sides changed a file; merge and delete the copy")
+        for p in conflicts:
+            print("  " + ns.tilde(p))
+
+
+def convert(wait: bool) -> None:
+    """Turn the settled captures into inbox notes.
+
+    Parameters
+    ----------
+    wait : bool
+        Keep waiting (up to 15 minutes) for text that is still changing.
+    """
+    deadline = time.time() + 15 * 60
+    while True:
+        for p in capture.pending():
+            if not capture.settled(p):
+                continue
+            try:
+                note = capture.convert(p)
+            except Exception as e:  # one bad file must not stop the rest; it stays in the queue
+                print(f"{R}{p.name}: {e}{X}", file=sys.stderr)
+                continue
+            if note:
+                print(f"{p.name} → {ns.tilde(note)}  ({ns.read_meta(note).get('title', '')})")
+        left = [p for p in capture.pending() if not capture.settled(p)]
+        if not left or not wait or time.time() > deadline:
+            return
+        age = min(time.time() - p.stat().st_mtime for p in left)
+        time.sleep(max(5, min(60, capture.SETTLE_TEXT - age + 1)))
+
+
+def ocr(paths: list[str]) -> None:
+    """Print the OCR result for each image.
+
+    Parameters
+    ----------
+    paths : list of str
+        Image files.
+    """
+    for p in map(Path, paths):
+        r = capture.ocr(p)
+        verdict = f"{G}kept{X}" if r.usable else f"{Y}not kept{X} (needs {r.bar:.0f}%, {capture.MIN_WORDS} words)"
+        print(f"{B}{p.name}{X}: {r.engine}, {r.conf:.0f}% confidence, {r.words} words → {verdict}")
+        print(r.text or D + "(nothing read)" + X)
+        print()
+
+
+def ocr_setup() -> None:
+    """Install liteparse and the OCRia-nano-1 model in their own environment.
+
+    The environment is ``~/.local/share/notes-ocr/venv`` (uv's Python 3.13
+    when uv is there, so a system Python upgrade doesn't break it) and the
+    model goes to ``~/.local/share/notes-ocr/models``. Nothing goes on PATH:
+    liteparse's ``lit`` would clash with LLVM's.
+    """
+    venv = capture.OCR_HOME / "venv"
+    py = venv / "bin" / "python"
+    uv = shutil.which("uv")
+    if not py.exists():
+        cmd = [uv, "venv", "-q", "--python", "3.13", str(venv)] if uv else ["/usr/bin/python3", "-m", "venv", str(venv)]
+        subprocess.run(cmd, check=True)
+    print(f"installing {LITEPARSE} in {ns.tilde(venv)} …", flush=True)
+    cmd = [uv, "pip", "install", "-q", "--python", str(py), LITEPARSE] if uv else [str(py), "-m", "pip", "install", "-q", LITEPARSE]
+    subprocess.run(cmd, check=True)
+    env = dict(os.environ, LITEPARSE_MODEL_DIR=str(capture.OCR_MODELS))
+    subprocess.run([str(capture.LIT), "models", "pull", OCRIA], check=True, env=env)
+    if capture.engine() != "ocria":
+        sys.exit(f"{R}The model didn't install{X}; photos keep going to Tesseract.")
+    print(f"\n{G}Phone photos are now read by OCRia-nano-1.{X} Try it:  notes-phone ocr photo.jpg\n"
+          "The model's license (OCRia-nano-1 Model License, Open RAIL-M based): free for personal\n"
+          f"and research use. Remove it:  rm -r {ns.tilde(capture.OCR_HOME)}  (Tesseract takes over).")
+
+
+def main() -> None:
+    """Dispatch the subcommands."""
+    args = sys.argv[1:]
+    cmd = args[0] if args else "status"
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+    elif cmd == "setup":
+        setup()
+    elif cmd == "pair":
+        pair(args[1] if len(args) > 1 else None)
+    elif cmd == "status":
+        status()
+    elif cmd == "convert":
+        convert("--wait" in args)
+    elif cmd == "ocr" and len(args) > 1:
+        ocr(args[1:])
+    elif cmd == "ocr-setup":
+        ocr_setup()
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()

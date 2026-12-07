@@ -34,7 +34,8 @@ SKIP_DIRS = {".git", ".venv", "venv", "env", "node_modules", "__pycache__", "_fr
 SKIP_PARTS = re.compile(r"(^|/)(figures?[^/]*|grafiche|immagini|tabelle|images?|img|plots?|[^/]*_files|_freeze|"
                         r"\.quarto|_extensions|\.tinytex|site_libs|node_modules|\.venv|venv|__pycache__|runs|"
                         r"_site|_book|docs|old_[^/]*|backups?|tests?/(work|fixtures))(/|$)", re.I)
-SKIP_NAMES = re.compile(r"^(LICENSE|CHANGELOG|CODE_OF_CONDUCT|CONTRIBUTING)(\.md)?$|^_quarto|^\.", re.I)
+SKIP_NAMES = re.compile(r"^(LICENSE|CHANGELOG|CODE_OF_CONDUCT|CONTRIBUTING)(\.md)?$|^_quarto|^\.|"
+                        r".*\.sync-conflict-", re.I)  # Syncthing's conflict copies: notes-phone status lists them
 KIND = {".norg": "note", ".qmd": "chapter", ".rmd": "chapter", ".md": "markdown", ".tex": "latex",
         ".ipynb": "notebook", ".pdf": "pdf"}
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "notes-map" / "corpus.json"
@@ -391,7 +392,8 @@ def load(refresh: bool = True) -> list[dict]:
             continue  # a community of an excluded folder (e.g. path: ~/dotfiles)
         c = roots.get(d.name, Community(d.name, d.name, d, "area"))
         for p in sorted(d.rglob("*.norg")):
-            if p.name == "index.norg" or any(part.startswith(("_", ".")) for part in p.relative_to(d).parts):
+            if p.name == "index.norg" or ".sync-conflict-" in p.name or \
+                    any(part.startswith(("_", ".")) for part in p.relative_to(d).parts):
                 continue
             mt = p.stat().st_mtime
             hit = cache.get(str(p))

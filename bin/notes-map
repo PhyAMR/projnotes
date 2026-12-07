@@ -23,6 +23,7 @@ import tagstore as ts  # noqa: E402
 
 HOME, NOW = ns.HOME, time.time()
 TEMPLATE = Path(__file__).resolve().parent.parent / "share/notes-map/map.html.tmpl"
+LIBRARY = TEMPLATE.parent / "vendor/force-graph.min.js"  # inlined: one file, no network (phone)
 OUT = ns.NOTES / "_map" / "map.html"
 GROUP_MIN, GROUP_DEPTH = 6, 4
 
@@ -163,7 +164,9 @@ def main():
     g = build(scan="--no-scan" not in sys.argv)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     blob = json.dumps(g, ensure_ascii=False).replace("</", "<\\/")
-    OUT.write_text(TEMPLATE.read_text().replace("/*GRAPH*/", blob))
+    head, _, tail = TEMPLATE.read_text().partition("/*GRAPH*/")
+    lib = LIBRARY.read_text().replace("</script", "<\\/script")
+    OUT.write_text(head.replace("/*FORCE_GRAPH*/", lib) + blob + tail)
     s = g["stats"]
     print(f"{ns.tilde(OUT)}: {s['communities']} communities, {s['files']} files ({s['tagged']} tagged), "
           f"{s['tags']} shared tags ({s['methods']} methods), {s['days']} journal days, {s['unfiled']} to file",
