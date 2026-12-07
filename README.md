@@ -228,8 +228,8 @@ by the text, so it works on PDFs without links. "Go to" jumps there with a way b
 what each tap should show.
 Questions written with the pen are read by the Boox's own handwriting recognizer
 (the keyboard's, in Onyx's `ksync` app) as you write, without opening the keyboard:
-a "Reads as" line shows the text, and the question keeps both text and ink. Notes stay
-ink. The look follows the
+a "Reads as" line shows the text, which you can correct, and only the text is kept.
+Notes stay ink. The look follows the
 Exam Session page in black and white, with its fonts bundled (EB Garamond and IBM Plex
 Mono, SIL Open Font License, in `android/app/src/main/assets/`).
 

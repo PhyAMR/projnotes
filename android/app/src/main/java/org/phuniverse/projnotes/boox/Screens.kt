@@ -101,7 +101,7 @@ fun openLink(a: MainActivity, target: String, from: String?, here: DocScreen? = 
     when {
         target.startsWith("note:") -> a.push(NoteScreen(a, target.removePrefix("note:")))
         target.startsWith("pdf:") -> Shelf.load(tree).firstOrNull { it.slug == target.removePrefix("pdf:") }
-            ?.let { a.push(PdfScreen(a, it)) }
+            ?.let { openSource(a, it) }
         target.startsWith(":") -> {
             val inner = target.removePrefix(":")
             val path = inner.substringBefore(':')
@@ -120,7 +120,7 @@ fun openLink(a: MainActivity, target: String, from: String?, here: DocScreen? = 
                 it.original == p || it.original.substringAfterLast('/') == p.substringAfterLast('/') && p.endsWith(".pdf")
             }
             when {
-                shelved != null -> a.push(PdfScreen(a, shelved))
+                shelved != null -> openSource(a, shelved)
                 p.startsWith("~/notes/") && p.endsWith(".norg") -> a.push(NoteScreen(a, p.removePrefix("~/notes/")))
                 !p.startsWith("~") && !p.startsWith("/") && tree.exists(Tree.normalize(Tree.join(dir, p))) &&
                     p.endsWith(".norg") -> a.push(NoteScreen(a, Tree.normalize(Tree.join(dir, p))))
@@ -134,6 +134,20 @@ fun openLink(a: MainActivity, target: String, from: String?, here: DocScreen? = 
     }
 }
 
+/** Open a source in the reader, unless its PDF has left the shelf or hasn't synced yet. */
+fun openSource(a: MainActivity, e: ShelfEntry, page: Int = -1) {
+    val tree = a.tree ?: return
+    when {
+        !e.onShelf -> a.toast("No longer on the shelf: its questions stay, but the PDF is gone from the Boox")
+        !tree.exists(e.shelf) -> a.toast("Not synced yet: ${e.shelf}")
+        else -> a.push(PdfScreen(a, e, page))
+    }
+}
+
+/** Where a question comes from, for lists: the source, the page, and whether the PDF is still here. */
+fun whereFrom(s: Source, q: Item): String = "${s.entry.title} · " +
+    (if (q.origin == "before") "before reading" else "p. ${q.page + 1}") + if (s.entry.onShelf) "" else " · not on the shelf"
+
 /** What to do now: review, unanswered questions, where you stopped, what waits on the laptop. */
 class TodayScreen(a: MainActivity) : Screen(a) {
     override fun view(): View {
@@ -141,7 +155,10 @@ class TodayScreen(a: MainActivity) : Screen(a) {
         val review = Review(tree)
         val due = review.due(sources)
         val open = sources.flatMap { s -> s.open.map { s to it } }.sortedBy { it.second.created }
-        val last = Study.lastSource(tree).let { slug -> sources.firstOrNull { it.slug == slug } }
+        // where you stopped: only a source still on the shelf; when state.json names one that
+        // left, the shelved source written to last
+        val last = Study.lastSource(tree).let { slug -> sources.firstOrNull { it.slug == slug && it.entry.onShelf } }
+            ?: sources.filter { it.entry.onShelf && it.visited.isNotEmpty() }.maxByOrNull { tree.modified(Study.dataPath(it.slug)) }
         val inbox = Inbox.items(tree)
         val col = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
 
@@ -158,14 +175,14 @@ class TodayScreen(a: MainActivity) : Screen(a) {
             col.addView(Ui.row(a, last.entry.title, null,
                 "p. ${last.lastPage + 1}" + (if (last.pages > 0) " of ${last.pages}" else "") +
                     " · ${plural(last.highlights.size, "highlight")} · ${plural(last.questions.size, "question")}") {
-                a.push(PdfScreen(a, last.entry))
+                openSource(a, last.entry)
             })
         }
 
         col.addView(Ui.h2row(a, "Unanswered", if (open.isEmpty()) "none" else "${open.size} open"))
         if (open.isEmpty()) col.addView(Ui.text(a, "Every question you asked has an answer.", 17f, Type.serifItalic)
             .apply { setPadding(0, Ui.dp(a, 10f), 0, 0) })
-        for ((s, q) in open.take(2)) col.addView(Ui.row(a, gist(q.body, "question"), null, "${s.entry.title} · p. ${q.page + 1}") {
+        for ((s, q) in open.take(2)) col.addView(Ui.row(a, gist(q.body, "question"), null, whereFrom(s, q)) {
             answer(a, s.entry, q)
         })
         if (open.size > 2) col.addView(Ui.row(a, "All ${open.size} questions", null, null) { a.push(QuestionsScreen(a)) })
@@ -203,7 +220,7 @@ class ShelfScreen(a: MainActivity) : DocScreen(a) {
             return
         }
         val dueIds = review.due(sources).map { it.second.id }.toSet()
-        for ((com, list) in sources.groupBy { it.entry.community }) {
+        for ((com, list) in sources.filter { it.entry.onShelf }.groupBy { it.entry.community }) {
             doc.label(com)
             for (s in list) {
                 val bits = mutableListOf("p. ${s.lastPage + 1}" + if (s.pages > 0) " of ${s.pages}" else "")
@@ -216,6 +233,18 @@ class ShelfScreen(a: MainActivity) : DocScreen(a) {
             }
             doc.gap(0.8f)
         }
+        // sources whose PDF left the shelf: their sheet and questions stay
+        val gone = sources.filter { !it.entry.onShelf && (it.items.isNotEmpty() || it.highlights.isNotEmpty()) }
+        if (gone.isNotEmpty()) {
+            doc.label("No longer on the shelf")
+            for (s in gone) doc.row(s.entry.title, "${s.entry.community} · ${plural(s.questions.size, "question")}" +
+                (if (s.open.isNotEmpty()) ", ${s.open.size} open" else "") + " · its sheet", "sheet:${s.slug}")
+        }
+    }
+
+    override fun link(target: String) {
+        if (!target.startsWith("sheet:")) return super.link(target)
+        Study.all(tree).firstOrNull { it.slug == target.removePrefix("sheet:") }?.let { a.push(SheetScreen(a, it.entry)) }
     }
 }
 
