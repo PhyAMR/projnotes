@@ -1,0 +1,449 @@
+package org.phuniverse.projnotes.boox
+
+import android.graphics.Bitmap
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
+/** Show what was written: typed text, or the pen page as a picture. */
+fun contentView(a: MainActivity, c: Content, sp: Float = 21f, maxH: Int = Int.MAX_VALUE): View {
+    val col = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+    if (c.text.isNotBlank()) col.addView(Ui.text(a, c.text.trim(), sp))
+    if (c.ink.isNotBlank()) col.addView(picture(a, a.tree?.let { loadBitmap(it, c.ink, a.resources.displayMetrics.widthPixels) }, maxH))
+    return col
+}
+
+fun picture(a: MainActivity, bmp: Bitmap?, maxH: Int): ImageView = ImageView(a).apply {
+    setImageBitmap(bmp)
+    adjustViewBounds = true
+    maxHeight = maxH
+    scaleType = ImageView.ScaleType.FIT_START
+}
+
+/** Where pen pages and typed text go. */
+object Capture {
+    /** Store a note's, question's or answer's content: the pen page as `<base>.png`. */
+    fun store(a: MainActivity, base: String, r: PenPadScreen.Result): Content? = runCatching {
+        var ink = ""
+        r.png?.let { bytes -> a.tree!!.write("$base.png", bytes); ink = "$base.png" }
+        Content(r.text.trim(), ink)
+    }.onFailure { a.toast("Could not save: ${it.message}") }.getOrNull()
+
+    /**
+     * A fleeting note for the laptop's inbox: typed text as `inbox/phone/<time>.md`, a pen
+     * page as `inbox/phone/<time>.png`. Written under a hidden name and renamed, so the
+     * laptop never picks up half a file.
+     */
+    fun save(a: MainActivity, r: PenPadScreen.Result): Boolean = runCatching {
+        val t = a.tree!!
+        val stamp = Study.stamp()
+        if (r.text.isNotBlank()) t.writeText("inbox/phone/$stamp.md", r.text.trim() + "\n", atomic = true)
+        r.png?.let { t.write("inbox/phone/$stamp.png", it, atomic = true) }
+        a.toast("Sent to the laptop's inbox with the next sync")
+        true
+    }.onFailure { a.toast("Could not save: ${it.message}") }.getOrDefault(false)
+}
+
+/**
+ * A page to write on: pen by default, typing one tap away. Above it, what you are writing
+ * about (the passage, or the question you answer) and a one-line prompt. Back keeps what you
+ * wrote; the bin throws it away (tap twice).
+ */
+class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: String,
+                   private val context: Context?, private val onSave: (Result) -> Boolean) : Screen(a) {
+    enum class Mode { NOTE, QUESTION, ANSWER, FLEETING }
+    class Context(val text: String, val picture: Bitmap?, val hint: String, val question: Content? = null)
+    class Result(val text: String, val png: ByteArray?, val notHere: Boolean = false)
+
+    private var strokes: List<Stroke> = emptyList()
+    private var typed = ""
+    private var typing = false
+    private var erasing = false
+    private var discardArmed = false
+    private var ink: InkView? = null
+    private var waited = false
+
+    /**
+     * Questions are short, so the Boox's own recognizer (the keyboard's) reads them as you
+     * write: a pause in the writing, and the line above the page shows the text. The
+     * question keeps both the text and the ink. Notes are not read here: they wait for the
+     * laptop's layout-aware OCR (DESIGN.md 5.4).
+     */
+    private val reading = mode == Mode.QUESTION && Hwr.available(a)
+    private var hwr: Hwr? = null
+    private var read: String? = null
+    private var readOf: List<Stroke>? = null
+    private var readsView: TextView? = null
+    private var saving = false
+    private val readLater = Runnable { readNow {} }
+
+    override fun view(): View {
+        val iv = InkView(a, Ui.dp(a, 1.4f).toFloat())
+        ink = iv
+        iv.setStrokes(strokes)
+        iv.onStroke = {
+            strokes = ArrayList(iv.strokes)
+            if (reading) { a.main.removeCallbacks(readLater); a.main.postDelayed(readLater, 900) }
+        }
+        if (reading && hwr == null) hwr = Hwr(a).also { it.warm() }
+        val edit = EditText(a).apply {
+            setText(typed)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
+            typeface = Type.serif
+            gravity = Gravity.TOP or Gravity.START
+            setBackgroundColor(Ui.PAPER)
+            setTextColor(Ui.INK)
+            setHintTextColor(Ui.INK)
+            hint = "Type here"
+            val p = Ui.dp(a, 20f)
+            setPadding(p, p, p, p)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, af: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) { typed = s?.toString() ?: "" }
+            })
+            visibility = if (typing) View.VISIBLE else View.GONE
+        }
+        iv.visibility = if (typing) View.GONE else View.VISIBLE
+        iv.eraseMode = erasing
+        val actions = mutableListOf<View>()
+        if (!typing) actions.add(Ui.toggle(a, R.drawable.ic_eraser, if (erasing) "Eraser on" else "Eraser", erasing) {
+            erasing = !erasing; a.refresh()
+        })
+        actions.addAll(listOf(
+            Ui.icon(a, if (typing) R.drawable.ic_note else R.drawable.ic_keyboard, if (typing) "Write with the pen" else "Type") {
+                typing = !typing; a.refresh()
+            },
+            Ui.icon(a, R.drawable.ic_trash, if (discardArmed) "Tap again to discard" else "Discard") {
+                if (discardArmed) a.pop() else { discardArmed = true; a.toast("Tap the bin again to throw this away") }
+            }))
+        if (mode == Mode.ANSWER) actions.add(Ui.btn(a, "Not in text", quiet = true, small = true) { save(true) }
+            .apply { (layoutParams as? LinearLayout.LayoutParams)?.rightMargin = Ui.dp(a, 6f) })
+        actions.add(Ui.btn(a, "Save", primary = true, small = true) { save(false) })
+        val kicker = when (mode) { Mode.NOTE -> "Note"; Mode.QUESTION -> "Question"; Mode.ANSWER -> "Answer"; Mode.FLEETING -> "To the laptop's inbox" }
+        val top = Ui.topBar(a, header, kicker, { a.onBackPressed() }, *actions.toTypedArray())
+
+        val col = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        val ctxBox = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Ui.dp(a, 20f)
+            setPadding(p, Ui.dp(a, 12f), p, Ui.dp(a, 12f))
+        }
+        val maxH = a.resources.displayMetrics.heightPixels / 4
+        context?.question?.let { q ->
+            ctxBox.addView(Ui.label(a, "Question"))
+            ctxBox.addView(contentView(a, q, 21f, maxH))
+        }
+        context?.picture?.let { bmp -> ctxBox.addView(picture(a, bmp, maxH).apply { setPadding(0, Ui.dp(a, 8f), 0, 0) }) }
+        if (context?.picture == null && !context?.text.isNullOrBlank())
+            ctxBox.addView(Ui.text(a, "“${context!!.text.take(400)}”", 18f, Type.serifItalic))
+        context?.hint?.let { ctxBox.addView(Ui.meta(a, it, 12.5f).apply { setPadding(0, Ui.dp(a, 8f), 0, 0) }) }
+        if (ctxBox.childCount > 0) { col.addView(ctxBox); col.addView(Ui.rule(a)) }
+        readsView = null
+        if (reading && !typing) {
+            val line = LinearLayout(a).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val p = Ui.dp(a, 20f)
+                setPadding(p, Ui.dp(a, 10f), p, Ui.dp(a, 10f))
+            }
+            line.addView(Ui.label(a, "Reads as").apply { setPadding(0, 0, Ui.dp(a, 12f), 0) })
+            val t = Ui.text(a, readsText(), 19f)
+            line.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            readsView = t
+            col.addView(line)
+            col.addView(Ui.rule(a))
+        }
+        val area = FrameLayout(a).apply { addView(iv); addView(edit) }
+        col.addView(area, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        if (typing) edit.post {
+            edit.requestFocus()
+            (a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(edit, 0)
+        }
+        if (!typing && !erasing) a.pen.attach(iv) else a.pen.detach()
+        return Ui.screen(a, top, col)
+    }
+
+    private fun hasContent() = strokes.isNotEmpty() || typed.isNotBlank()
+
+    private fun readsText(): String = when {
+        strokes.isEmpty() -> "write your question below"
+        readOf === strokes -> read ?: "(could not read it: the ink is kept)"
+        else -> "…"
+    }
+
+    /** Read the strokes as they are now; [then] gets the text (null if unread). */
+    private fun readNow(then: (String?) -> Unit) {
+        a.main.removeCallbacks(readLater)
+        val h = hwr
+        val snap = strokes
+        if (h == null || snap.isEmpty()) { readsView?.let { a.pen.release(); it.text = readsText() }; then(null); return }
+        if (readOf === snap) { then(read); return }
+        h.recognize(snap) { text ->
+            if (snap === strokes) { read = text; readOf = snap }
+            readsView?.let { v ->
+                // after a stroke the panel stays in the pen's fast mode; hand it back first
+                a.pen.release()
+                v.text = readsText()
+            }
+            then(text)
+        }
+    }
+
+    private fun save(notHere: Boolean) {
+        if (saving) return
+        // the pen service hands a stroke over a moment after the pen lifts
+        if (!waited && ink?.external == true) { waited = true; a.main.postDelayed({ save(notHere) }, 400); return }
+        waited = false
+        if (!notHere && !hasContent()) { a.toast("Nothing written yet"); return }
+        if (reading && !notHere && typed.isBlank() && strokes.isNotEmpty() && readOf !== strokes) {
+            saving = true
+            a.toast("Reading your handwriting…")
+            readNow { saving = false; finish(notHere) }
+            return
+        }
+        finish(notHere)
+    }
+
+    private fun finish(notHere: Boolean) {
+        val png = if (strokes.isNotEmpty()) ink?.png() else null
+        val text = typed.ifBlank { if (reading && readOf === strokes) read.orEmpty() else "" }
+        a.pen.detach()
+        if (onSave(Result(text, png, notHere))) {
+            if (reading && typed.isBlank() && text.isNotBlank()) a.toast("Saved as “$text”")
+            a.pop()
+        }
+    }
+
+    override fun back(): Boolean {
+        if (!hasContent()) return false
+        save(false)
+        return true
+    }
+
+    override fun pause() { a.main.removeCallbacks(readLater); a.pen.detach() }
+
+    override fun close() { hwr?.close(); hwr = null }
+}
+
+/** Answer a question (or close it as not answered by the text). */
+fun answer(a: MainActivity, entry: ShelfEntry, q: Item, after: () -> Unit = {}) {
+    val passage = if (q.passageImg.isNotBlank()) a.tree?.let { loadBitmap(it, q.passageImg, a.resources.displayMetrics.widthPixels) } else null
+    a.push(PenPadScreen(a, PenPadScreen.Mode.ANSWER, "p. ${q.page + 1}",
+        PenPadScreen.Context(q.passage, passage, "In your words. Read the part it is about first if you need to.", q.body)) { r ->
+        val tree = a.tree!!
+        val src = Study.load(tree, entry)
+        val item = src.items.firstOrNull { it.id == q.id } ?: return@PenPadScreen false
+        if (r.notHere) item.status = "nothere"
+        else {
+            item.answer = Capture.store(a, Study.inkDir(entry.slug) + "/${item.id}-answer", r) ?: return@PenPadScreen false
+            item.status = "answered"
+            item.answered = Study.today()
+        }
+        Study.save(tree, src)
+        after()
+        true
+    })
+}
+
+/** A source's sheet: highlights, questions and notes, in page order. */
+class SheetScreen(a: MainActivity, private val entry: ShelfEntry, private val goPage: ((Int) -> Unit)? = null) : DocScreen(a) {
+    override val title = entry.title
+    override val kicker = "Sheet"
+    private var src = Study.load(tree, entry)
+
+    override fun build(doc: Doc) {
+        src = Study.load(tree, entry)
+        val maxH = a.resources.displayMetrics.heightPixels / 4
+        val review = Review(tree)
+        doc.meta("${entry.community} · ${plural(src.highlights.size, "highlight")} · ${plural(src.questions.size, "question")}, " +
+            "${src.open.size} open · ${plural(src.notes.size, "note")}")
+        if (entry.card.isNotBlank()) doc.row("Reading card", entry.card, "note:${entry.card}")
+        reflection(doc, "Before reading", src.before, Reflection.BEFORE, "before",
+            if (src.beforeSkipped) "skipped · tap to write it anyway" else "not written · tap to write", maxH)
+        reflection(doc, "After reading", src.after, Reflection.AFTER, "after", "not written · tap to write", maxH)
+        if (src.after != null) doc.row("Check your outline", "against the text's contents; your questions from before", "check:")
+        val qs = src.questions.sortedWith(compareBy({ it.status != "open" }, { it.page }))
+        if (qs.isNotEmpty()) doc.heading(2, "Questions")
+        for (q in qs) {
+            val state = when (q.status) {
+                "open" -> "open · tap to answer"
+                "nothere" -> "not answered by the text"
+                else -> review.plan(q).let { if (it.known) "known" else "answered · next review ${it.due}" }
+            }
+            val where = if (q.origin == "before") "before reading" else "p. ${q.page + 1}"
+            doc.row(gist(q.body, "question"), "$where · $state", "item:${q.id}")
+            if (q.body.ink.isNotBlank()) doc.image(loadBitmap(tree, q.body.ink, doc.width), "question", maxH)
+            q.answer?.let { ans ->
+                doc.label("Answer")
+                if (ans.text.isNotBlank()) doc.para(Norg.inline(ans.text))
+                if (ans.ink.isNotBlank()) doc.image(loadBitmap(tree, ans.ink, doc.width), "answer", maxH)
+            }
+        }
+        val hs = src.highlights.sortedWith(compareBy({ it.page }, { it.rects.firstOrNull()?.top ?: 0f }))
+        if (hs.isNotEmpty()) doc.heading(2, "Highlights")
+        for (h in hs) {
+            doc.quote(h.text.take(400))
+            doc.meta("p. ${h.page + 1}" + src.on(h).let { if (it.isEmpty()) "" else " · ${plural(it.size, "item")}" })
+            doc.gap(0.4f)
+        }
+        val notes = src.notes.sortedWith(compareBy({ it.page }, { it.created }))
+        if (notes.isNotEmpty()) doc.heading(2, "Notes")
+        for (n in notes) {
+            doc.row(gist(n.body, "note"), "p. ${n.page + 1}", "item:${n.id}")
+            if (n.body.ink.isNotBlank()) doc.image(loadBitmap(tree, n.body.ink, doc.width), "note", maxH)
+        }
+        if (qs.isEmpty() && notes.isEmpty() && hs.isEmpty())
+            doc.italic("Nothing on this source yet. In the reader, underline a passage with the pen, then tap it.")
+    }
+
+    private fun reflection(doc: Doc, title: String, r: Reflection?, prompts: Map<String, String>, key: String,
+                           missing: String, maxH: Int) {
+        doc.row(title, if (r == null) missing else "written ${r.written} · tap to write again", "$key:")
+        if (r == null) return
+        for ((k, label) in prompts) r.parts[k]?.takeIf { !it.isEmpty }?.let { c ->
+            doc.label(label)
+            if (c.text.isNotBlank()) doc.para(Norg.inline(c.text))
+            if (c.ink.isNotBlank()) doc.image(loadBitmap(tree, c.ink, doc.width), label, maxH)
+        }
+        doc.gap(0.6f)
+    }
+
+    override fun link(target: String) {
+        when (target) {
+            "before:", "after:" -> { a.push(ReflectScreen(a, entry, target.removeSuffix(":"), src.lastPage)); return }
+            "check:" -> { a.push(AfterCheckScreen(a, entry)); return }
+        }
+        if (!target.startsWith("item:")) return super.link(target)
+        val it = src.items.firstOrNull { i -> i.id == target.removePrefix("item:") } ?: return
+        if (it.isOpen) { answer(a, entry, it); return }
+        val go = goPage
+        if (go != null) { a.pop(); go(it.page) } else a.push(PdfScreen(a, entry, it.page))
+    }
+}
+
+/** Questions without an answer, oldest first; all of them, or the ones just asked. */
+class QuestionsScreen(a: MainActivity, private val only: Set<String>? = null, private val note: String? = null) : DocScreen(a) {
+    override val title = if (only != null) "Answer what you asked" else "Unanswered"
+    override val kicker = "Questions"
+    private var open: List<Pair<Source, Item>> = emptyList()
+
+    override fun build(doc: Doc) {
+        open = Study.all(tree).flatMap { s -> s.open.map { s to it } }
+            .filter { only == null || it.second.id in only }.sortedBy { it.second.created }
+        val maxH = a.resources.displayMetrics.heightPixels / 4
+        note?.let { doc.italic(it); doc.gap() }
+        if (open.isEmpty()) doc.italic(if (only != null) "All answered. Back to continue." else "Every question has an answer.")
+        for ((s, q) in open) {
+            doc.row(gist(q.body, "question"), "${s.entry.title} · p. ${q.page + 1}", "q:${q.id}")
+            if (q.body.ink.isNotBlank()) doc.image(loadBitmap(tree, q.body.ink, doc.width), "question", maxH)
+        }
+    }
+
+    override fun link(target: String) {
+        val id = target.removePrefix("q:")
+        val (s, q) = open.firstOrNull { it.second.id == id } ?: return
+        answer(a, s.entry, q)
+    }
+}
+
+/**
+ * Review: a question, an answer from memory (on a scratch page, not kept), then your saved
+ * answer and the passage to check against, and your grade. Missed questions come back in
+ * the same session until you recall them once.
+ */
+class ReviewScreen(a: MainActivity) : Screen(a) {
+    private val review = Review(tree)
+    private val queue = ArrayList(review.due(Study.all(tree)))
+    private val total = queue.size
+    private val firstGrade = HashMap<String, String>()
+    private var shown = false
+    private var scratch: List<Stroke> = emptyList()
+    private var attempt: Bitmap? = null
+
+    override fun view(): View {
+        if (queue.isEmpty()) return summary()
+        val (s, q) = queue[0]
+        val col = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Ui.dp(a, 20f)
+            setPadding(p, Ui.dp(a, 14f), p, 0)
+        }
+        val maxH = a.resources.displayMetrics.heightPixels / 5
+        col.addView(Ui.label(a, "${s.entry.title} · p. ${q.page + 1}"))
+        col.addView(contentView(a, q.body, 24f, maxH).apply { setPadding(0, Ui.dp(a, 6f), 0, Ui.dp(a, 10f)) })
+        val bottom: View
+        if (!shown) {
+            col.addView(Ui.meta(a, "Answer from memory here (not kept), then show your answer.", 12.5f).apply {
+                setPadding(0, 0, 0, Ui.dp(a, 6f)) })
+            col.addView(Ui.rule(a, thick = true))
+            val iv = InkView(a, Ui.dp(a, 1.4f).toFloat())
+            iv.setStrokes(scratch)
+            iv.onStroke = { scratch = ArrayList(iv.strokes) }
+            col.addView(iv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            a.pen.attach(iv)
+            bottom = Ui.padded(a, Ui.btn(a, "Show my answer", primary = true) {
+                a.pen.release()
+                attempt = if (scratch.isNotEmpty()) iv.png()?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) } else null
+                a.pen.detach()
+                shown = true
+                a.refresh()
+            }, 20f, 10f)
+        } else {
+            col.addView(Ui.rule(a, thick = true))
+            val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(0, Ui.dp(a, 8f), 0, 0) }
+            attempt?.let { bmp ->
+                body.addView(Ui.label(a, "From memory"))
+                body.addView(picture(a, bmp, maxH))
+            }
+            body.addView(Ui.label(a, "Your saved answer").apply { setPadding(0, Ui.dp(a, 12f), 0, 0) })
+            q.answer?.let { body.addView(contentView(a, it, 21f, maxH)) }
+            if (q.passage.isNotBlank() || q.passageImg.isNotBlank()) {
+                body.addView(Ui.label(a, "The passage").apply { setPadding(0, Ui.dp(a, 12f), 0, 0) })
+                if (q.passageImg.isNotBlank()) body.addView(contentView(a, Content(ink = q.passageImg), maxH = maxH))
+                else body.addView(Ui.text(a, "“${q.passage.take(500)}”", 18f, Type.serifItalic))
+            }
+            col.addView(ScrollView(a).apply { addView(body); a.pen.watchScroll(this) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            bottom = Ui.padded(a, Ui.seg(a, listOf("Missed", "Partly", "Recalled"), -1) { i ->
+                grade(listOf(Review.MISSED, Review.PARTLY, Review.RECALLED)[i])
+            }, 20f, 10f)
+        }
+        val open = Ui.icon(a, R.drawable.ic_open, "Open the page") { a.push(PdfScreen(a, s.entry, q.page)) }
+        return Ui.screen(a, Ui.topBar(a, "${firstGrade.size + 1} of $total", "Review", { a.onBackPressed() }, open), col, bottom)
+    }
+
+    private fun grade(g: String) {
+        val (s, q) = queue.removeAt(0)
+        review.record(q, s.slug, g)
+        firstGrade.putIfAbsent(q.id, g)
+        if (g != Review.RECALLED) queue.add(minOf(3, queue.size), s to q)   // again, until recalled once
+        shown = false
+        scratch = emptyList()
+        attempt = null
+        a.refresh()
+    }
+
+    private fun summary(): View {
+        val recalled = firstGrade.values.count { it == Review.RECALLED }
+        val next = Review(tree).nextDue(Study.all(tree))
+        val col = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(Ui.hero(a, "Review", if (total == 0) "Nothing due today" else "Done",
+            if (total > 0) "recalled on the first try" else next?.let { "next on $it" } ?: "answer a question to start",
+            if (total > 0) "$recalled/$total" else null, if (total > 0) "first try" else null, null))
+        if (total > 0 && next != null) col.addView(Ui.meta(a, "Next review: $next").apply { setPadding(0, Ui.dp(a, 14f), 0, 0) })
+        return Ui.screen(a, Ui.topBar(a, "Review", Study.today(), null), Ui.padded(a, col), Ui.tabBar(a, "review"))
+    }
+
+    override fun pause() { a.pen.detach() }
+}

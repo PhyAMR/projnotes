@@ -1,0 +1,8 @@
+# LaTeX build output; reference-test.pdf is built from reference-test.tex (latexmk -pdf)
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.toc
+*.pdf

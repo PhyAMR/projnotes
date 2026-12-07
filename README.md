@@ -80,6 +80,73 @@ return {
 With `dev = { path = "~/code", patterns = { "PhyAMR" }, fallback = true }` in
 lazy's `setup`, the local checkout is used when present and GitHub otherwise.
 
+## Boox reader
+
+`android/` is a reader and study app for an Onyx Boox (tested on a Max Lumi,
+Android 10), built on the synced `~/notes`. It reads your notes as the laptop
+sees them, and is its own PDF reader: you mark and write on the page with the
+pen, and each note or question keeps its page and passage, with no filing. Questions stay open
+until you answer them, then come back for review on a schedule (your saved
+answer is the check). No LLM, no network: files come and go through Syncthing.
+Why each tool is there, and what it can't do, is in
+[android/DESIGN.md](android/DESIGN.md).
+
+**Put sources on the tablet.** Only `~/notes` syncs, so a PDF you want to read
+there goes on the shelf, a copy in `~/notes/_shelf/<community>/` (a btrfs
+reflink: no extra space, and the original is never touched):
+
+```bash
+notes-shelf add ~/Master/3sem/PMLS/books/may-1973.pdf   # its community is found from the path
+notes-shelf list
+notes-shelf sync                                        # refresh changed copies, drop missing ones
+```
+
+**Build and install** (JDK 17, Android SDK platform 35; no Android Studio):
+
+```bash
+mise install java@temurin-17.0.21.1+2
+export JAVA_HOME=$(mise where java@temurin-17.0.21.1+2)
+echo "sdk.dir=$HOME/Android/Sdk" > ~/code/projnotes/android/local.properties
+cd ~/code/projnotes/android && ./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The Android SDK goes to `~/Android/Sdk` with Google's command-line tools
+(`sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"`, which
+asks you to accept its license). On the Boox, `adb` needs Developer options:
+Settings → More settings → About tablet, tap the build number 7 times, then
+turn on USB debugging and allow this laptop.
+
+**Permissions.** The app asks for none. On first start it asks for the notes
+folder through Android's folder picker (in the picker's ⋮ menu, "Show internal
+storage" first): pick the folder Syncthing keeps as `notes`. It reads all of it
+and writes only to `inbox/phone/` (fleeting notes, which the laptop turns into
+inbox notes) and `_boox/` (its own data), so no file ever has two writers:
+
+```text
+_boox/sources/<slug>.norg   a source's sheet: notes and questions by page (Norg, searchable)
+_boox/data/<slug>.json      the same for the app, with where you are in the source
+_boox/ink/<slug>/           pen strokes per page, and each pen note as a PNG
+_boox/review.tsv            one line per review; the schedule is worked out from it
+```
+
+On the Boox the pen uses Onyx's pen SDK (fast ink in the panel's own mode),
+falling back to plain Android drawing elsewhere. Volume keys turn pages.
+As in NeoReader: hold a word (finger or pen) and drag to select, then Highlight, Question
+or Note; tap a highlight to see the questions and notes written on it. The pen icon at
+the top switches to writing on the page. Every pen surface has an eraser toggle.
+Tap a reference ("Figure 4.4", "(3.12)", "Theorem 2", "[12]", "Levins (1970a)") and a
+card shows what it points to without leaving the page, as in sioyek; it finds the target
+by the text, so it works on PDFs without links. "Go to" jumps there with a way back.
+`android/testdata/reference-test.tex` builds a test book for it (`latexmk -pdf`), with
+what each tap should show.
+Questions written with the pen are read by the Boox's own handwriting recognizer
+(the keyboard's, in Onyx's `ksync` app) as you write, without opening the keyboard:
+a "Reads as" line shows the text, and the question keeps both text and ink. Notes stay
+ink. The look follows the
+Exam Session page in black and white, with its fonts bundled (EB Garamond and IBM Plex
+Mono, SIL Open Font License, in `android/app/src/main/assets/`).
+
 ## Configure
 
 `~/.config/projnotes/config` (see [config.example](config.example)): where
@@ -122,6 +189,7 @@ notes-file --count | --daily | --arrived     queue size; the 19:00 round; the wa
 notes-file --file <path> --community <slug> [--kind K] [--tags "a, b"] [--card]
 notes-communities [--list | --tags | --for <path>]  write ~/notes/index.norg; communities; tags; owner
 notes-map [--open] [--no-scan]               build ~/notes/_map/map.html
+notes-shelf add PDF… | rm | list | sync      sources for the Boox, copied into ~/notes/_shelf
 pdf-keywords [file.pdf ...]                  keywords written in PDFs (cache, or these files)
 notes-tag auto [--dry]                       first pass: tag files that have no tags of yours
 notes-tag review [community]                 your pass: keep / edit each file's tags

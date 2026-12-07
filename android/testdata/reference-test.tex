@@ -1,0 +1,298 @@
+% A test document for the Boox reader's reference previews (android/DESIGN.md 5.3).
+% Chapter 1 has real PDF links (hyperref); Chapter 4 has the same kinds of reference typed
+% as plain text, which the app has to find by their words. Every test says what the card
+% should show. Build: latexmk -pdf reference-test.tex
+\documentclass[11pt,a5paper,oneside,openany]{book}
+\usepackage[margin=14mm,bottom=18mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amsthm,amssymb}
+\usepackage{booktabs}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{lipsum}
+\usepackage[hidelinks,bookmarks=true,bookmarksnumbered=true,
+  pdftitle={Reference preview test},pdfauthor={projnotes}]{hyperref}
+
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[chapter]
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+
+\newcounter{test}
+\newcommand{\test}[2]{\par\medskip\noindent\refstepcounter{test}\textbf{Test \thetest\ (#1).}\ #2}
+\newcommand{\expect}[1]{\par\noindent\emph{Expect: #1}\par}
+\newcommand{\filler}[1]{\par\medskip\noindent\textsc{Filler, to push things apart.} \lipsum[#1]\par}
+
+\title{Reference preview test}
+\author{A test document for the Boox reader}
+\date{}
+
+\begin{document}
+\maketitle
+\setcounter{page}{2}   % printed page numbers = the app's page numbers (the title page is page 1)
+
+\chapter*{How to test}
+\addcontentsline{toc}{chapter}{How to test}
+
+Open this book in the Boox reader, in reading mode (not writing). Each test
+names a reference to tap with a finger or the pen, and says what the card that
+opens should show. The card opens on the half of the page away from the tap, with
+the target marked by a black bar in its margin. ``Go to'' jumps there and leaves a
+``Back to'' button; the back key goes back too. A tap anywhere else on the text
+still turns the page.
+
+Chapter~1 (from page~\pageref*{ch:linked}) uses real PDF links. Chapter~4 (from
+page~\pageref*{ch:typed}) types the same kinds of reference as plain words, with no
+link, so the app has to find the targets by their text, as it does on scans.
+Chapters~2 and~3, the Appendix and the two reference lists hold the targets.
+
+When something is wrong, write down the test number and what the card showed.
+
+\tableofcontents
+
+% ---------------------------------------------------------------------------
+\chapter{Linked references}\label{ch:linked}
+
+Every reference in this chapter is a PDF link, made by \LaTeX. The link covers
+only the number, so the app reads the words around it.
+
+\test{a linked figure}{The logistic curve is drawn in Figure~\ref{fig:logistic}.}
+\expect{a plotted S-shaped curve with its caption under it, page \pageref*{fig:logistic}.}
+
+\test{a linked table}{The parameter values are listed in Table~\ref{tab:params}.}
+\expect{a small table of three rows under its caption, page \pageref*{tab:params}.}
+
+\test{a linked equation}{The logistic law is \eqref{eq:logistic}; tap the number.}
+\expect{the equation line ending in that number, page \pageref*{eq:logistic}.}
+
+\test{a linked theorem}{Bounded growth is Theorem~\ref{thm:bounded}.}
+\expect{the theorem's heading and statement, page \pageref*{thm:bounded}.}
+
+\test{a linked section}{Local stability is treated in Section~\ref{sec:local}.}
+\expect{the section heading, page \pageref*{sec:local}.}
+
+\test{a linked chapter}{The unlinked tests are in Chapter~\ref{ch:typed}.}
+\expect{the chapter's opening page, page \pageref*{ch:typed}.}
+
+\test{a linked appendix}{The derivation is in Appendix~\ref{app:deriv}.}
+\expect{the appendix heading, page \pageref*{app:deriv}.}
+
+\test{a numbered citation}{The model goes back to Verhulst~\cite{verhulst}.}
+\expect{the entry for Verhulst in the Bibliography, page \pageref*{bib:numbered}.}
+
+\test{two citations in one bracket}{Two later treatments are \cite{may,murray}; tap the
+second number.}
+\expect{the entry for Murray, not May.}
+
+\test{a web link}{The address \url{https://example.org} is a web link.}
+\expect{no card: a short message with the address (the app has no network).}
+
+\filler{1-3}
+
+% ---------------------------------------------------------------------------
+\chapter{Models}\label{ch:models}
+
+\section{Growth}
+
+\filler{4-5}
+
+A population $N$ with growth rate $r$ and carrying capacity $K$ follows
+\begin{equation}
+  \frac{dN}{dt} = rN\left(1-\frac{N}{K}\right). \label{eq:logistic}
+\end{equation}
+Its solution from $N_0$ is
+\begin{equation}
+  N(t) = \frac{K}{1 + \left(K/N_0 - 1\right)e^{-rt}}. \label{eq:solution}
+\end{equation}
+
+\filler{6}
+
+\begin{figure}[p]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[width=0.9\linewidth, height=5.5cm, xlabel={$t$}, ylabel={$N$},
+                 domain=0:10, samples=80, axis lines=left, ymin=0, ymax=110]
+      \addplot[thick] {100/(1+(100/5-1)*exp(-x))};
+      \addplot[dashed] {100};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{The logistic curve for $r=1$, $K=100$, $N_0=5$; the dashed line is $K$.}
+  \label{fig:logistic}
+\end{figure}
+
+\section{Parameters}
+
+\filler{7}
+
+\begin{table}[p]
+  \centering
+  \caption{Parameter values used in the figures.}
+  \label{tab:params}
+  \begin{tabular}{lcc}
+    \toprule
+    Symbol & Meaning & Value \\
+    \midrule
+    $r$ & growth rate & 1 \\
+    $K$ & carrying capacity & 100 \\
+    $N_0$ & initial size & 5 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\filler{8-9}
+
+% ---------------------------------------------------------------------------
+\chapter{Stability}\label{ch:stability}
+
+\section{Bounds}
+
+\filler{10}
+
+\begin{theorem}[Bounded growth]\label{thm:bounded}
+  If $0 < N_0 < K$, the solution of the logistic law stays between $N_0$ and $K$
+  and tends to $K$.
+\end{theorem}
+
+\begin{lemma}\label{lem:monotone}
+  For $0 < N < K$ the right-hand side of the logistic law is positive.
+\end{lemma}
+
+\begin{definition}\label{def:stable}
+  An equilibrium is stable when every small perturbation stays small.
+\end{definition}
+
+\filler{11}
+
+\section{Local stability}\label{sec:local}
+
+\filler{12}
+
+Near $N^\ast = K$ write $N = K + x$; to first order
+\begin{equation}
+  \frac{dx}{dt} = -r x, \label{eq:linear}
+\end{equation}
+so perturbations decay at rate $r$, drawn in Figure~\ref{fig:decay}.
+
+\begin{figure}[p]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[width=0.9\linewidth, height=5cm, xlabel={$t$}, ylabel={$x$},
+                 domain=0:5, samples=60, axis lines=left]
+      \addplot[thick] {exp(-x)};
+      \addplot[thick, dotted] {-0.6*exp(-x)};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Two perturbations decaying back to the equilibrium.}
+  \label{fig:decay}
+\end{figure}
+
+\filler{13-14}
+
+% ---------------------------------------------------------------------------
+\chapter{Unlinked references}\label{ch:typed}
+
+Nothing in this chapter is a link: the references are plain words, as in a
+scanned book. The app has to find each target by its text.
+
+\test{a typed figure}{The logistic curve is drawn in Figure 2.1.}
+\expect{the same curve as in the linked test, with its caption.}
+
+\test{a typed table}{The values are in Table 2.1 again.}
+\expect{the table of three rows.}
+
+\test{a typed equation}{The solution is (2.2); tap the number.}
+\expect{the line of the solution, ending in that number.}
+
+\test{a typed theorem}{The bound is Theorem 3.1, and Lemma 3.2 gives the sign.}
+\expect{for the theorem its heading; for the lemma, its own heading.}
+
+\test{a typed section}{See \S 3.2 for the linearisation.}
+\expect{the heading of the section on local stability.}
+
+\test{a typed chapter}{The models are set up in Chapter 2.}
+\expect{the opening page of the chapter on models.}
+
+\test{a typed appendix}{The steps are in Appendix A.}
+\expect{the appendix heading.}
+
+\test{a typed numbered citation}{Earlier work is collected in [4].}
+\expect{entry 4 of the Bibliography.}
+
+\test{a typed range}{Several sources [2--5] agree; tap the 5.}
+\expect{entry 5, not entry 2.}
+
+\test{author and year}{The idea is due to Smith (2019) and was tested by Smith and
+Jones (2018).}
+\expect{for each, its entry in the author-year list: the 2019 one for Smith alone,
+the joint 2018 one for the pair.}
+
+\test{the letter after a year}{Two papers from one year: Garcia et al. (2020b) and
+(Garcia et al., 2020a).}
+\expect{the 2020b entry for the first, the 2020a entry for the second.}
+
+\test{a name with a particle}{Risk spreading goes back to den Boer (1968).}
+\expect{the entry starting with den Boer.}
+
+\test{a number that is not a reference}{A list: (1) read, (2) write, (3) review. Tap
+the (2).}
+\expect{no card: the page turns, as for any other tap on text.}
+
+\test{ordinary text}{Tap on this plain sentence.}
+\expect{the page turns.}
+
+\filler{15-16}
+
+% ---------------------------------------------------------------------------
+\appendix
+\chapter{Derivations}\label{app:deriv}
+
+Separating variables in the logistic law,
+\begin{equation}
+  \int \frac{dN}{N(1-N/K)} = \int r\,dt, \label{eq:separate}
+\end{equation}
+and partial fractions give the solution of Chapter 2.
+
+\filler{17}
+
+% ---------------------------------------------------------------------------
+\begin{thebibliography}{9}\label{bib:numbered}
+\addcontentsline{toc}{chapter}{Bibliography}
+\bibitem{verhulst} P.-F. Verhulst. Notice sur la loi que la population suit dans son
+  accroissement. \emph{Correspondance math\'ematique et physique} 10, 113--121, 1838.
+\bibitem{pearl} R. Pearl and L. J. Reed. On the rate of growth of the population of the
+  United States since 1790. \emph{PNAS} 6, 275--288, 1920.
+\bibitem{gause} G. F. Gause. \emph{The Struggle for Existence}. Williams and Wilkins, 1934.
+\bibitem{hutchinson} G. E. Hutchinson. Circular causal systems in ecology. \emph{Annals of
+  the New York Academy of Sciences} 50, 221--246, 1948.
+\bibitem{may} R. M. May. \emph{Stability and Complexity in Model Ecosystems}. Princeton
+  University Press, 1973.
+\bibitem{murray} J. D. Murray. \emph{Mathematical Biology}. Springer, 1989.
+\end{thebibliography}
+
+\chapter*{References (author--year)}
+\addcontentsline{toc}{chapter}{References (author--year)}
+\begingroup
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\everypar{\hangindent=1.5em\hangafter=1}
+den Boer, P. J. 1968. Spreading of risk and stabilization of animal numbers.
+\emph{Acta Biotheoretica} 18, 165--194.
+
+Garcia, L., Patel, R., and Okafor, C. 2020a. A first test entry for the letter
+after a year. \emph{Test Journal} 1, 1--10.
+
+Garcia, L., Patel, R., and Okafor, C. 2020b. A second test entry from the same
+year. \emph{Test Journal} 2, 11--20.
+
+Smith, J. 2017. An earlier paper by the same author, which should not be chosen.
+\emph{Test Journal} 0, 1--2.
+
+Smith, J. 2019. The idea the test cites. \emph{Test Journal} 3, 21--30.
+
+Smith, J., and Jones, K. 2018. The joint paper the test cites. \emph{Test Journal}
+4, 31--40.
+\endgroup
+
+\end{document}

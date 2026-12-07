@@ -1,0 +1,360 @@
+package org.phuniverse.projnotes.boox
+
+import android.graphics.RectF
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.util.Date
+import java.util.Locale
+import java.util.TreeSet
+import kotlin.random.Random
+
+/** One source on the shelf (a line of `_shelf/shelf.tsv`, written by `notes-shelf` on the laptop). */
+data class ShelfEntry(val shelf: String, val original: String, val community: String, val card: String,
+                      val title: String, val added: String) {
+    /** The id of its sheet: the shelf file name without `.pdf`. */
+    val slug get() = Tree.name(shelf).removeSuffix(".pdf")
+}
+
+object Shelf {
+    const val TSV = "_shelf/shelf.tsv"
+
+    fun load(tree: Tree): List<ShelfEntry> = (tree.readText(TSV) ?: "").lines()
+        .filter { it.isNotBlank() && !it.startsWith("#") }
+        .map { (it.split('\t') + List(6) { "" }).let { f -> ShelfEntry(f[0], f[1], f[2], f[3], f[4], f[5]) } }
+}
+
+/** What you wrote: typed text, or a pen page saved as a PNG (path from the notes folder). */
+data class Content(val text: String = "", val ink: String = "") {
+    val isEmpty get() = text.isBlank() && ink.isBlank()
+    fun json(): JSONObject = JSONObject().put("text", text).put("ink", ink)
+
+    companion object {
+        fun of(o: JSONObject?) = if (o == null) null else Content(o.optString("text"), o.optString("ink"))
+    }
+}
+
+/**
+ * A note or a question written on a page. It keeps the page, the marked passage (its
+ * rectangle on the page from 0 to 1, its text when the PDF has a text layer, and a
+ * picture of it) and, for a question, your answer and its state.
+ */
+class Item(
+    val id: String,
+    val kind: String,                 // note | question
+    val page: Int,                    // 0-based
+    val rect: RectF?,
+    val passage: String,
+    val passageImg: String,
+    val created: String,
+    var body: Content,
+    var answer: Content? = null,
+    var answered: String = "",
+    var status: String = "",         // question: open | answered | nothere
+    val highlight: String = "",      // the highlight it was written on, if any
+    val origin: String = "",         // "before": asked on the Before page
+) {
+    val isQuestion get() = kind == "question"
+    val isOpen get() = isQuestion && status == "open"
+
+    fun json(): JSONObject = JSONObject().put("id", id).put("kind", kind).put("page", page)
+        .put("rect", rect?.let { JSONArray(listOf(it.left, it.top, it.right, it.bottom)) })
+        .put("passage", passage).put("passageImg", passageImg).put("created", created)
+        .put("body", body.json()).put("answer", answer?.json()).put("answered", answered).put("status", status)
+        .put("highlight", highlight).put("origin", origin)
+
+    companion object {
+        fun of(o: JSONObject): Item {
+            val r = o.optJSONArray("rect")
+            return Item(o.getString("id"), o.getString("kind"), o.getInt("page"),
+                r?.let { RectF(it.getDouble(0).toFloat(), it.getDouble(1).toFloat(), it.getDouble(2).toFloat(), it.getDouble(3).toFloat()) },
+                o.optString("passage"), o.optString("passageImg"), o.optString("created"),
+                Content.of(o.optJSONObject("body")) ?: Content(), Content.of(o.optJSONObject("answer")),
+                o.optString("answered"), o.optString("status"), o.optString("highlight"), o.optString("origin"))
+        }
+    }
+}
+
+/**
+ * A highlight: words underlined with the pen, snapped to the PDF's text. One rectangle per
+ * line (page fractions, top-left origin), the words, and when.
+ */
+class Highlight(val id: String, val page: Int, val rects: MutableList<RectF>, var text: String, val created: Long) {
+    fun bounds(): RectF = RectF(rects[0]).also { r -> rects.forEach { r.union(it) } }
+
+    fun contains(x: Float, y: Float, slack: Float): Boolean =
+        rects.any { RectF(it).apply { inset(-slack, -slack) }.contains(x, y) }
+
+    fun json(): JSONObject = JSONObject().put("id", id).put("page", page).put("text", text).put("created", created)
+        .put("rects", JSONArray(rects.map { JSONArray(listOf(it.left, it.top, it.right, it.bottom)) }))
+
+    companion object {
+        fun of(o: JSONObject): Highlight {
+            val a = o.getJSONArray("rects")
+            val rects = (0 until a.length()).map { i -> a.getJSONArray(i).let {
+                RectF(it.getDouble(0).toFloat(), it.getDouble(1).toFloat(), it.getDouble(2).toFloat(), it.getDouble(3).toFloat()) } }
+            return Highlight(o.getString("id"), o.getInt("page"), rects.toMutableList(), o.optString("text"), o.optLong("created"))
+        }
+    }
+}
+
+/**
+ * The Before or After page of a source: what you wrote under each prompt, and when.
+ * Before: kind, gist, order (Adler's structural notes). After: outline (from memory),
+ * claim, method, unclear (the reading card's prompt).
+ */
+class Reflection(val parts: LinkedHashMap<String, Content>, val written: String) {
+    fun json(): JSONObject = JSONObject().put("written", written)
+        .put("parts", JSONObject().apply { parts.forEach { (k, v) -> put(k, v.json()) } })
+
+    companion object {
+        val BEFORE = linkedMapOf(
+            "kind" to "What kind of text",
+            "gist" to "What it is about, in one sentence",
+            "order" to "How it is ordered: its main parts")
+        val AFTER = linkedMapOf(
+            "outline" to "The whole, from memory: its parts in order",
+            "claim" to "The claim",
+            "method" to "The method",
+            "unclear" to "What I don't get")
+
+        fun of(o: JSONObject?): Reflection? {
+            if (o == null) return null
+            val p = o.optJSONObject("parts") ?: return null
+            val parts = LinkedHashMap<String, Content>()
+            for (k in p.keys()) Content.of(p.optJSONObject(k))?.let { parts[k] = it }
+            return Reflection(parts, o.optString("written"))
+        }
+    }
+}
+
+/** A shelved source and everything written on it. */
+class Source(val entry: ShelfEntry) {
+    val slug get() = entry.slug
+    val items = ArrayList<Item>()
+    val highlights = ArrayList<Highlight>()
+    var lastPage = 0
+    var pages = 0
+    val visited = TreeSet<Int>()
+    var before: Reflection? = null
+    var after: Reflection? = null
+    var beforeSkipped = false
+    /** The PDF's own contents (title, page, depth), kept for the After check. */
+    var toc: List<Triple<String, Int, Int>> = emptyList()
+
+    val open get() = items.filter { it.isOpen }
+    val questions get() = items.filter { it.isQuestion }
+    val notes get() = items.filter { !it.isQuestion }
+
+    /** What was written on a highlight (or, for older items, on the same lines of its page). */
+    fun on(h: Highlight): List<Item> = items.filter { it.highlight == h.id ||
+        (it.highlight.isEmpty() && it.page == h.page && it.rect != null && RectF.intersects(it.rect, h.bounds())) }
+}
+
+object Study {
+    const val DIR = "_boox"
+    fun dataPath(slug: String) = "$DIR/data/$slug.json"
+    fun sheetPath(slug: String) = "$DIR/sources/$slug.norg"
+    fun inkDir(slug: String) = "$DIR/ink/$slug"
+    const val REVIEW = "$DIR/review.tsv"
+    const val STATE = "$DIR/state.json"
+
+    fun today(): String = LocalDate.now().toString()
+    fun now(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.ROOT).format(Date())
+    fun stamp(): String = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
+    fun newId(): String = stamp() + "-" + (1..3).map { "abcdefghjkmnpqrstuvwxyz"[Random.nextInt(23)] }.joinToString("")
+
+    fun load(tree: Tree, e: ShelfEntry): Source {
+        val s = Source(e)
+        val o = tree.readText(dataPath(e.slug))?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return s
+        s.lastPage = o.optInt("lastPage")
+        s.pages = o.optInt("pages")
+        o.optJSONArray("visited")?.let { a -> for (i in 0 until a.length()) s.visited.add(a.getInt(i)) }
+        o.optJSONArray("items")?.let { a -> for (i in 0 until a.length()) runCatching { s.items.add(Item.of(a.getJSONObject(i))) } }
+        o.optJSONArray("highlights")?.let { a -> for (i in 0 until a.length()) runCatching { s.highlights.add(Highlight.of(a.getJSONObject(i))) } }
+        s.before = Reflection.of(o.optJSONObject("before"))
+        s.after = Reflection.of(o.optJSONObject("after"))
+        s.beforeSkipped = o.optBoolean("beforeSkipped")
+        o.optJSONArray("toc")?.let { a -> s.toc = (0 until a.length()).mapNotNull { i ->
+            a.optJSONArray(i)?.let { Triple(it.optString(0), it.optInt(1), it.optInt(2)) } } }
+        return s
+    }
+
+    fun all(tree: Tree): List<Source> = Shelf.load(tree).map { load(tree, it) }
+
+    /** Save a source: its data (JSON, for the app) and its sheet (Norg, for you and the laptop). */
+    fun save(tree: Tree, s: Source) {
+        val o = JSONObject().put("source", s.slug).put("title", s.entry.title).put("shelf", s.entry.shelf)
+            .put("original", s.entry.original).put("community", s.entry.community).put("card", s.entry.card)
+            .put("lastPage", s.lastPage).put("pages", s.pages).put("visited", JSONArray(s.visited.toList()))
+            .put("items", JSONArray(s.items.map { it.json() }))
+            .put("highlights", JSONArray(s.highlights.map { it.json() }))
+            .put("before", s.before?.json()).put("after", s.after?.json()).put("beforeSkipped", s.beforeSkipped)
+            .put("toc", JSONArray(s.toc.map { JSONArray(listOf(it.first, it.second, it.third)) }))
+        tree.writeText(dataPath(s.slug), o.toString(1))
+        tree.writeText(sheetPath(s.slug), sheet(s))
+    }
+
+    private fun img(path: String) = if (path.isBlank()) "" else ".image ../" + path.removePrefix("$DIR/")
+
+    /** The sheet: notes and questions in page order, as Norg the laptop can search and open. */
+    fun sheet(s: Source): String {
+        val b = StringBuilder()
+        val created = s.items.minOfOrNull { it.created }?.take(10) ?: today()
+        b.append("@document.meta\ntitle: ").append(s.entry.title).append(" (sheet)\ntype: reading-notes\nauthor: me\n")
+            .append("community: ").append(s.entry.community).append("\nsource: ").append(s.entry.original)
+            .append("\nreading: ").append(s.entry.card).append("\nwritten-on: boox\ncreated: ").append(created)
+            .append("\nupdated: ").append(today()).append("\n@end\n\n")
+            .append("Written by the Boox app from what you write while reading. The Boox owns this file:\n")
+            .append("edits made here are overwritten.\n\n")
+        fun content(c: Content, ind: String) {
+            if (c.text.isNotBlank()) c.text.trim().lines().forEach { b.append(ind).append(it).append('\n') }
+            if (c.ink.isNotBlank()) b.append(ind).append(img(c.ink)).append('\n')
+        }
+        fun passage(it: Item, ind: String) {
+            if (it.passage.isNotBlank()) b.append(ind).append("> ").append(it.passage.replace('\n', ' ').trim()).append('\n')
+            else if (it.passageImg.isNotBlank()) b.append(ind).append(img(it.passageImg)).append('\n')
+        }
+        fun reflection(title: String, r: Reflection?, prompts: Map<String, String>) {
+            if (r == null) return
+            b.append("* ").append(title).append(" (").append(r.written).append(")\n")
+            for ((k, label) in prompts) r.parts[k]?.takeIf { !it.isEmpty }?.let { c ->
+                b.append("  ** ").append(label).append('\n')
+                content(c, "     ")
+            }
+            b.append('\n')
+        }
+        reflection("Before reading", s.before, Reflection.BEFORE)
+        reflection("After reading", s.after, Reflection.AFTER)
+        val hs = s.highlights.sortedWith(compareBy({ it.page }, { it.rects.firstOrNull()?.top ?: 0f }))
+        if (hs.isNotEmpty()) {
+            b.append("* Highlights\n")
+            for (h in hs) b.append("  > ").append(h.text.replace('\n', ' ').trim()).append("\n  -- p. ").append(h.page + 1).append("\n\n")
+        }
+        val notes = s.notes.sortedWith(compareBy({ it.page }, { it.created }))
+        if (notes.isNotEmpty()) {
+            b.append("* Notes\n")
+            for (n in notes) {
+                b.append("  ** p. ").append(n.page + 1).append('\n')
+                content(n.body, "     ")
+                passage(n, "     ")
+            }
+            b.append('\n')
+        }
+        val qs = s.questions.sortedWith(compareBy({ it.page }, { it.created }))
+        if (qs.isNotEmpty()) {
+            b.append("* Questions\n")
+            for (q in qs) {
+                val head = q.body.text.lines().firstOrNull()?.trim().orEmpty().ifBlank { "(handwritten)" }
+                b.append("  ** ").append(head).append(if (q.origin == "before") " (before reading)\n" else " (p. ${q.page + 1})\n")
+                if (q.body.text.lines().size > 1) content(Content(q.body.text.lines().drop(1).joinToString("\n")), "     ")
+                if (q.body.ink.isNotBlank()) b.append("     ").append(img(q.body.ink)).append('\n')
+                passage(q, "     ")
+                when (q.status) {
+                    "open" -> b.append("     - ( ) not answered yet\n")
+                    "nothere" -> b.append("     - (_) the text does not answer this\n")
+                    else -> { b.append("     - (x) answered ").append(q.answered).append('\n'); q.answer?.let { content(it, "       ") } }
+                }
+            }
+        }
+        return b.toString()
+    }
+
+    // ------------------------------------------------------------------ app state
+    fun lastSource(tree: Tree): String = tree.readText(STATE)?.let { runCatching { JSONObject(it).optString("last") }.getOrNull() } ?: ""
+
+    fun setLast(tree: Tree, slug: String) = tree.writeText(STATE, JSONObject().put("last", slug).toString())
+}
+
+/**
+ * Review: the log is the truth. Each line is one attempt (date, question, source, grade);
+ * the schedule is worked out from it, so nothing else needs storing or can drift.
+ *
+ * A question's first attempt on a day decides that day. Recalled on the first try moves
+ * it one step up the ladder (1, 3, 7, 16, 35, 75 days); partly moves it one step down;
+ * missed sends it back to the start. Recalled on the first try on three separate days in
+ * a row makes it known (successive relearning). New answers are due the next day.
+ */
+class Review(private val tree: Tree) {
+    data class Attempt(val date: String, val id: String, val source: String, val grade: String)
+    data class Plan(val due: String, val level: Int, val known: Boolean, val days: Int)
+
+    companion object {
+        val LADDER = intArrayOf(1, 3, 7, 16, 35, 75)
+        const val RECALLED = "recalled"
+        const val PARTLY = "partly"
+        const val MISSED = "missed"
+        const val PER_DAY = 20
+    }
+
+    val log: List<Attempt> = (tree.readText(Study.REVIEW) ?: "").lines()
+        .filter { it.isNotBlank() && !it.startsWith("#") }
+        .mapNotNull { l -> l.split('\t').takeIf { it.size >= 4 }?.let { Attempt(it[0], it[1], it[2], it[3]) } }
+
+    private val byId = log.groupBy { it.id }
+
+    fun record(item: Item, source: String, grade: String) {
+        if (!tree.exists(Study.REVIEW)) tree.writeText(Study.REVIEW, "# date\tquestion\tsource\tgrade   (written by the Boox app)\n")
+        tree.append(Study.REVIEW, "${Study.today()}\t${item.id}\t$source\t$grade\n")
+    }
+
+    /** First grade of each day, in date order. */
+    private fun days(id: String): List<Pair<String, String>> =
+        (byId[id] ?: emptyList()).groupBy { it.date }.toSortedMap().map { (d, a) -> d to a.first().grade }
+
+    fun plan(item: Item): Plan {
+        val days = days(item.id)
+        if (days.isEmpty()) {
+            val start = item.answered.ifBlank { item.created.take(10) }.ifBlank { Study.today() }
+            return Plan(LocalDate.parse(start.take(10)).plusDays(1).toString(), 0, false, 0)
+        }
+        var level = 0
+        var streak = 0
+        for ((_, g) in days) when (g) {
+            RECALLED -> { level++; streak++ }
+            PARTLY -> { level = (level - 1).coerceAtLeast(0); streak = 0 }
+            else -> { level = 0; streak = 0 }
+        }
+        val (last, g) = days.last()
+        val step = if (g == RECALLED) LADDER[level.coerceAtMost(LADDER.size - 1)] else 1
+        val known = streak >= 3
+        val gap = if (known) maxOf(step, 35) else step
+        return Plan(LocalDate.parse(last).plusDays(gap.toLong()).toString(), level, known, days.size)
+    }
+
+    /** Today's queue: answered questions that are due, oldest due first, sources taken in turn. */
+    fun due(sources: List<Source>, today: String = Study.today()): List<Pair<Source, Item>> {
+        val due = sources.flatMap { s -> s.questions.filter { it.status == "answered" }.map { s to it } }
+            .map { Triple(it.first, it.second, plan(it.second)) }
+            .filter { it.third.due <= today }
+            .sortedBy { it.third.due }
+        val bySource = due.groupBy { it.first.slug }.values.map { ArrayDeque(it) }
+        val out = ArrayList<Pair<Source, Item>>()
+        while (out.size < PER_DAY && bySource.any { it.isNotEmpty() }) {
+            for (q in bySource) if (q.isNotEmpty() && out.size < PER_DAY) q.removeFirst().let { out.add(it.first to it.second) }
+        }
+        return out
+    }
+
+    fun nextDue(sources: List<Source>): String? = sources.flatMap { s -> s.questions.filter { it.status == "answered" } }
+        .map { plan(it).due }.minOrNull()
+
+    /**
+     * How kind your grading is: of the times you marked a question recalled (in the last
+     * four weeks), how often you missed it the next time.
+     */
+    fun calibration(): Pair<Int, Int> {
+        val since = LocalDate.now().minusDays(28).toString()
+        var recalled = 0
+        var missedAfter = 0
+        for (id in byId.keys) {
+            val d = days(id)
+            for (k in 0 until d.size - 1) if (d[k].second == RECALLED && d[k + 1].first >= since) {
+                recalled++
+                if (d[k + 1].second == MISSED) missedAfter++
+            }
+        }
+        return missedAfter to recalled
+    }
+}
