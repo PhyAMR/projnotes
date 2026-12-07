@@ -343,7 +343,7 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
     private fun toPageX(x: Float) = (x - box.left) / (pageW * scale()) + crop.left
     private fun toPageY(y: Float) = (y - box.top) / (pageH * scale()) + crop.top
 
-    private fun inkPath(i: Int) = "${Study.inkDir(entry.slug)}/p${i + 1}.json"
+    private fun inkPath(i: Int) = "${Study.inkDir(entry)}/p${i + 1}.json"
 
     private fun loadInk(i: Int): List<Stroke> {
         val t = tree.readText(inkPath(i)) ?: return emptyList()
@@ -963,7 +963,7 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
                 iv.draw(Canvas(full))
                 val pic = Bitmap.createBitmap(full, ri.left, ri.top, ri.width(), ri.height())
                 picture = pic
-                imgPath = "${Study.inkDir(entry.slug)}/$id-passage.png"
+                imgPath = "${Study.inkDir(entry)}/$id-passage.png"
                 val out = ByteArrayOutputStream()
                 pic.compress(Bitmap.CompressFormat.PNG, 100, out)
                 runCatching { tree.write(imgPath, out.toByteArray()) }.onFailure { imgPath = "" }
@@ -978,7 +978,7 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
         val img0 = imgPath
         val hid = h?.id ?: ""
         a.push(PenPadScreen(a, mode, "p. ${i + 1}", ctx) { res ->
-            val body = Capture.store(a, Study.inkDir(entry.slug) + "/$id", res) ?: return@PenPadScreen false
+            val body = Capture.store(a, Study.inkDir(entry) + "/$id", res) ?: return@PenPadScreen false
             val item = Item(id, kind, i, r0, t0, img0, Study.now(), body,
                 status = if (kind == "question") "open" else "note", highlight = hid)
             val fresh = Study.load(tree, entry)          // answers given elsewhere stay

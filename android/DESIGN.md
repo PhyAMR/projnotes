@@ -11,9 +11,20 @@ shows in colour or grey is set in mono or italic here; the only grey is a highli
 
 **Decided so far**
 
-- The sources you read on the Boox go on a **shelf inside `~/notes`**.
-- The Boox writes **`inbox/phone/`** (fleeting notes) and **its own folder `_boox/`**
-  (sheets, ink, review log), and nothing else; nothing else writes `_boox/`.
+- The sources you read on the Boox go on a **shelf inside `~/notes`**: each PDF in its
+  project's `boox/` folder (`~/notes/<project>/boox/`), listed in `_boox/shelf.tsv`.
+- **The Boox has only its PDFs** (decided 2026-12-07). The laptop's notes, project pages
+  and map stay on the laptop; the Boox needs nothing else, and is the only device.
+- The Boox writes **next to its PDFs** (each source's data, sheet and ink, never the PDF),
+  **`_boox/`** (review log, state; the shelf list is the laptop's) and **`inbox/phone/`**
+  (fleeting notes), and nothing else.
+- **Handwriting lives on the Boox** (decided 2026-12-07). Ink, pen pages and passage
+  pictures stay in `_ink/<project>/<slug>/` on the Boox; the notes folder ignores them, so
+  they are never in `~/notes`. Their one other copy is a backup: `_ink` is a Syncthing
+  folder of its own, sent one way (send-only on the Boox, receive-only on the laptop) to
+  `~/.local/share/boox-ink`, outside `~/notes`, not searched and not in git. The laptop's
+  notes get text: each source's data and sheet, questions, typed or recognised fleeting
+  notes.
 - The app is **its own PDF reader**. It takes what is useful in NeoReader and goes
   further: what you write while reading becomes notes and questions that file and
   track themselves.
@@ -21,8 +32,8 @@ shows in colour or grey is set in mono or italic here; the only grey is a highli
   goes, which page it belongs to, which questions are still unanswered, and what to
   review today are the app's job. The thinking stays yours: every word of every note,
   question and answer.
-- **No LLM anywhere.** The only machine reading is handwriting recognition (the Boox's
-  own, for questions) and OCR (later, on the laptop); the ink always stays next to it.
+- **No LLM anywhere.** The only machine reading is handwriting recognition, the Boox's
+  own, for questions and fleeting notes; what it reads is shown to you to correct.
 
 ## 1. What the app is for
 
@@ -160,21 +171,20 @@ Each part says what the app does by itself, what you do, and its limits.
 
 **By itself:** shows due reviews (count and an estimate in minutes), questions still
 without an answer (oldest first), the source and page you stopped at (resume in one
-tap), and captures that have waited on the laptop for more than two days.
-**You:** pick one. **Limit:** it knows the laptop inbox only as of the last sync.
+tap). **You:** pick one. (The line about captures waiting on the laptop went with the
+notes, 2026-12-07: the Boox no longer has the laptop's inbox.)
 
-### 5.2 Shelf and notes
+### 5.2 Shelf
 
-**By itself:** lists the sources on the shelf by community, with progress (pages
-visited), open questions and due reviews for each. Renders `~/notes` too: home
-(`index.norg`), communities (index, notes, PDFs, Log), reading cards, inbox (read
-only), and a tag view (a tag's files and its related tags, from the map the laptop
-builds; who set each tag is shown). **You:** choose what to read. A source whose PDF has
-left the shelf keeps what was written on it: its data stays in `_boox/data/`, its
-questions still come up in Today and Review (marked *not on the shelf*), and the shelf
-lists it under *No longer on the shelf*, opening its sheet. **Limits:** only shelved
-sources open in the reader; most files a tag points to live on the laptop and are
-listed, not opened.
+**By itself:** lists the sources on the shelf by project, under the title the laptop
+gives it (`label` in `shelf.tsv`, such as "PMLS: Physical Models of Living Systems"), with
+progress (pages visited), open questions and due reviews for each. **You:** choose what to
+read. A source whose PDF has left the shelf keeps what was written on it: its data stays
+next to where the PDF was, its questions still come up in Today and Review (marked *not on
+the shelf*), and the shelf lists it under *No longer on the shelf*, opening its sheet.
+**Limits:** only shelved sources open in the reader. The notes reader (home, project
+pages, reading cards, inbox) and the planned tag view were dropped on 2026-12-07: the Boox
+has only its PDFs, and notes are read and written on the laptop.
 
 ### 5.3 Reader
 
@@ -264,15 +274,14 @@ and 6 `batchRecognize`, strokes as a protobuf in a memory file, JSON back), so a
 update can break it; then questions are typed. The language is fixed to `en_US`, the
 keyboard's default.
 
-**Reading the rest of the handwriting: later.** Notes are long, and the recognizer
-above reads lines of text, not maths or drawings. Tested on the Boox's own pen pages, OCRia-nano-1 and
-Tesseract misread neat handwriting ("why only four?" became "why onlg Lour!") with
-66-83 % confidence, so their text isn't shown. The plan for later, yours: a document
-layout detector (YOLO-style) sorts each page region into text, equations and
-handwriting, and each kind goes to a model made for it (handwriting recognition, maths
-OCR). It runs on the laptop and takes time, so the app never waits for it: you pick
-questions or notes from the panel and see them as written; text from the laptop, when
-there is some, would sit next to the handwriting, marked machine-read.
+**Notes, answers and Before/After pages stay handwriting, on the Boox.** Notes are long,
+and the recognizer above reads lines of text, not maths or drawings; laptop OCR was tried
+on the Boox's pen pages (OCRia-nano-1 and Tesseract misread neat handwriting, "why only
+four?" became "why onlg Lour!", at 66-83 % confidence) and is no longer an option, since
+handwriting never reaches the laptop (decided 2026-12-07). The sheet the laptop gets says
+*(handwritten, on the Boox)* in their place, with the page and the passage. Reading them
+later (a layout detector sorting text, equations and handwriting, each to its own
+recognizer, your plan) would have to run on the Boox.
 
 ### 5.5 Questions: ask, answer, check
 
@@ -339,8 +348,12 @@ from the After page is a laptop step not built yet.
 
 ### 5.8 Fleeting notes
 
-A pen or text page one tap away from anywhere, written to `inbox/phone` as today; the
-laptop turns it into an inbox note. **Limit:** none new.
+A pen or text page one tap away (the Write tab), sent to the laptop's inbox as text only:
+`inbox/phone/boox-<time>.md`, which the laptop turns into an inbox note (`via: boox`).
+Handwriting is read by the Boox's recognizer as you write, as for questions, with
+"Correct" to fix it before sending; when nothing could be read, nothing is sent and the
+page offers typing. No pen page (PNG) is written: the laptop would ignore it and it would
+sit on the Boox forever. **Limit:** a note the recognizer can't read has to be typed.
 
 ## 6. What depends on you and what doesn't
 
@@ -353,35 +366,49 @@ laptop turns it into an inbox note. **Limit:** none new.
 | Shows your saved answer and the source after each attempt | Grade yourself honestly |
 | Shows how often your *recalled* turns out wrong | Adjust how you grade |
 | Offers Recall at section ends and Before/After at start and end | Do them (or skip) |
-| Syncs everything to `~/notes` | File inbox captures and write permanent notes on the laptop |
+| Syncs its text to `~/notes` (data, sheets, fleeting notes); keeps handwriting on the Boox | File inbox captures and write permanent notes on the laptop |
 
 ## 7. Data and sync
 
-**Write rules (decided 2026-12-07).** The Boox writes in two places only, and
-nothing else writes there, so no file ever has two writers and Syncthing never has to
-choose:
+**Write rules (decided 2026-12-07, revised the same evening).** Each file has one writer,
+so Syncthing never has to choose. The Boox writes, and nothing else writes there:
 
-- `inbox/phone/`: fleeting notes, as today;
-- `_boox/`: the app's own data, readable on the laptop, written only by the Boox.
+- `<project>/boox/`, next to each PDF: the source's data and sheet (never the PDF);
+- `_ink/`: handwriting, per project and source (its own Syncthing folder, a one-way backup);
+- `_boox/`: the review log and the app's state (`shelf.tsv` there is the laptop's);
+- `inbox/phone/`: fleeting notes, as text.
 
-It never changes a PDF: shelved PDFs are copies of the originals in `~/Master`, made as
-btrfs reflinks (`cp --reflink`), so they take no extra space until one side changes.
+The laptop writes the shelf list and the PDFs. The app never changes a PDF: shelved PDFs
+are copies of the originals in `~/Master`, made as btrfs reflinks (`cp --reflink`), so they
+take no extra space until one side changes.
 
 **Layout.**
 
 ```text
-~/notes/_shelf/<community>/<file>.pdf     laptop: reflink copies of chosen sources
-~/notes/_shelf/shelf.tsv                  laptop: shelf path, original path, reading card
-~/notes/_boox/sources/<slug>.norg         Boox: one sheet per source (notes, questions, answers, by page)
-~/notes/_boox/ink/<slug>/…                Boox: pen strokes per page; PNG of each pen note
-~/notes/_boox/review.tsv                  Boox: one line per review (question, date, grade)
-~/notes/_boox/state.json                  Boox: the source you read last
-inbox/phone/boox-<time>.md|png            Boox: fleeting notes (the laptop marks them via: boox)
+~/notes/_boox/shelf.tsv                     laptop: shelf path, original, project, card, title, date, label
+~/notes/<project>/boox/<slug>.pdf           laptop: a reflink copy of the source
+~/notes/<project>/boox/<slug>.json          Boox: the source's data (highlights, notes, questions, pages)
+~/notes/<project>/boox/<slug>.norg          Boox: its sheet, text only (notes, questions, answers, by page)
+Boox: notes/_ink/<project>/<slug>/…         Boox: pen strokes per page, pen notes, passage pictures
+                                            (backed up one way to the laptop's ~/.local/share/boox-ink)
+~/notes/_boox/review.tsv                    Boox: one line per review (question, date, grade)
+~/notes/_boox/state.json                    Boox: the source you read last
+~/notes/inbox/phone/boox-<time>.md          Boox: fleeting notes as text (the laptop marks them via: boox)
 ```
+
+**What syncs.** The laptop's Syncthing ignore list (`~/notes/.stignore`, written by
+`notes-phone`) shares only `*/boox`, `_boox` and `inbox/phone`, and leaves out
+`*/boox/ink`, `_boox/ink` and `inbox/phone/*.png`; everything else, `_ink` included, is
+ignored by its last line (`*`). So the Boox receives only its shelf, and the notes folder
+never takes in handwriting. The handwriting's own folder, `_ink`, goes one way to the
+laptop's backup (`boox-ink`), and only there. When the app started with this layout it
+moved each source's data and sheet from the old `_boox/data` and `_boox/sources` next to its
+PDF, and its ink from `_boox/ink` (and, briefly, `<project>/boox/ink`) to `_ink`, once.
 
 A sheet is ordinary Norg with a meta block (`type: reading-notes`, `source:`,
 `reading:` pointing to the reading card), so `notes-index` searches it and Neovim opens
-it. Review state stays in `review.tsv`, not in the notes, so the notes don't churn.
+it. Handwriting appears in it as *(handwritten, on the Boox)*. Review state stays in
+`review.tsv`, not in the notes, so the notes don't churn.
 
 ## 8. What the app will not do
 
@@ -409,9 +436,10 @@ it. Review state stays in `review.tsv`, not in the notes, so the notes don't chu
    choosing the notes folder is always done by hand.
 2. **PDF text** comes from Pdfium (`io.legere:pdfiumandroid`, Apache-2.0). Scans have
    no text layer: no search, no snapping, ink only.
-3. **Handwritten maths stays an image**; laptop OCR is partial on maths. Questions
-   are read by the Boox's recognizer through an undocumented interface (5.4), which a
-   firmware update can break.
+3. **Handwritten notes and maths stay handwriting, on the Boox**: the laptop's notes say
+   *(handwritten, on the Boox)*; the only other copy is the one-way `boox-ink` backup,
+   which keeps pictures, not text. Questions and fleeting notes are read by the Boox's
+   recognizer through an undocumented interface (5.4), which a firmware update can break.
 4. **The evidence is thinner for derivations.** Most retrieval and spacing studies use
    prose, facts and concepts. Re-deriving a result from a blank page is the obvious
    analogue, plausible but less tested.
@@ -429,9 +457,9 @@ it. Review state stays in `review.tsv`, not in the notes, so the notes don't chu
 
 - **The shelf:** a command (for example `notes-shelf add <pdf> | rm | list`) and a
   "put on the tablet" choice in the filing window. It copies the PDF (a reflink) into
-  `~/notes/_shelf/<community>/` and records it in `shelf.tsv`.
-- **Sheets on the laptop:** reading cards link to their sheet in `_boox/sources/`;
-  optionally OCR for pen notes in `_boox/ink/`, marked machine-read.
+  `~/notes/<project>/boox/` and records it in `_boox/shelf.tsv`, with the project's title.
+- **Sheets on the laptop:** reading cards link to their sheet in `<project>/boox/`. No
+  OCR of pen notes: handwriting stays on the Boox.
 - **Captures that know their source:** `notes-phone convert` keeps a capture's
   `source:` and `page:` fields.
 - **Questions from notes:** a `* Questions` convention in any note, read by the app.
@@ -442,23 +470,27 @@ it. Review state stays in `review.tsv`, not in the notes, so the notes don't chu
 
 1. **Core loop:** shelf (laptop), reader (render, crop, outline, pages), ink and notes on
    the page, sheets, questions (ask, answer, check), review, Today, fleeting notes,
-   notes reader (home, community, note). Installed and tested on the Max Lumi.
+   notes reader (home, community, note; dropped 2026-12-07). Installed and tested on the
+   Max Lumi.
 2. **Reading method:** Before, Recall at section ends, After; search and text snapping;
    split view; calibration.
-3. **Around it:** tag view, inbox view, laptop integrations (OCR of pen notes, filing
-   aware of sources, questions on the map), syntopical view (questions and notes
-   across sources on one tag).
+3. **Around it:** laptop integrations (filing aware of sources, questions on the map),
+   syntopical view on the laptop (questions and notes across sources on one tag). The
+   tag view, inbox view and OCR of pen notes were dropped on 2026-12-07 (the Boox has
+   only its PDFs; handwriting stays on it).
 
 ## 12. Decisions for you
 
 All decided on 2026-12-07:
 
-1. **Write rule:** the Boox writes `inbox/phone/` and `_boox/`, nothing else.
+1. **Write rule:** the Boox writes `inbox/phone/` and `_boox/`, nothing else (revised the
+   same evening: next to its PDFs in `<project>/boox/`, `_ink/`, `_boox/` and `inbox/phone/`).
 2. **Default input:** pen; text is one tap away on every page.
 3. **Prompts:** Before uses Adler's questions (kind, gist in a sentence, order of parts,
    questions you expect answered); After uses the reading card's prompt (the claim, the
    method, what I don't get), after the outline from memory.
-4. **Tags:** the tag view shows all tags, each marked by who set it.
+4. **Tags:** the tag view shows all tags, each marked by who set it (dropped the same
+   evening: tags are browsed on the laptop).
 5. **Build order:** phase 1 as in section 11.
 
 ## 13. Compared with The Effortless Academic's Obsidian system
@@ -513,8 +545,8 @@ evidence in section 2 and your own rule both rule out.
 2. **Topic notes, one per tag, shared:** `~/notes/topics/<tag>.norg`, across courses and
    projects, so a tag's page holds claims in your own words, each with its source and page.
    They are fed from the Boox: a highlight can be sent to a topic as a claim you write;
-   the laptop files it into the topic note (the Boox still writes only `inbox/phone` and
-   `_boox`, so the topic notes keep one writer).
+   the laptop files it into the topic note (the Boox still writes only next to its PDFs,
+   `inbox/phone` and `_boox`, so the topic notes keep one writer).
 3. **A "cited, not shown here" mark** on highlights, for claims a paper only cites; the
    sheet and topic notes show it, so the original gets cited.
 4. **The shelf keeps a reason to read and a status** (to read, reading, done): the reason

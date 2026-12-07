@@ -11,22 +11,28 @@ import java.util.TreeSet
 import kotlin.random.Random
 
 /**
- * One source: a line of `_shelf/shelf.tsv` (written by `notes-shelf` on the laptop), or, when
+ * One source: a line of `_boox/shelf.tsv` (written by `notes-shelf` on the laptop), or, when
  * its PDF has left the shelf, what its data file remembers ([onShelf] false: its questions
- * still come up for review, only the PDF can't be opened).
+ * still come up for review, only the PDF can't be opened). [shelf] is the PDF's path,
+ * `<project>/boox/<slug>.pdf`; [label] the project's title ("PMLS: Physical Models of
+ * Living Systems"), since the project pages stay on the laptop.
  */
 data class ShelfEntry(val shelf: String, val original: String, val community: String, val card: String,
-                      val title: String, val added: String, val onShelf: Boolean = true) {
+                      val title: String, val added: String, val onShelf: Boolean = true, val label: String = "") {
     /** The id of its sheet: the shelf file name without `.pdf`. */
     val slug get() = Tree.name(shelf).removeSuffix(".pdf")
+    /** The folder its PDF, data, sheet and ink share: `<project>/boox`. */
+    val box get() = Tree.parent(shelf)
+    /** How the shelf names its project. */
+    val group get() = label.ifBlank { community }
 }
 
 object Shelf {
-    const val TSV = "_shelf/shelf.tsv"
+    const val TSV = "_boox/shelf.tsv"
 
     fun load(tree: Tree): List<ShelfEntry> = (tree.readText(TSV) ?: "").lines()
         .filter { it.isNotBlank() && !it.startsWith("#") }
-        .map { (it.split('\t') + List(6) { "" }).let { f -> ShelfEntry(f[0], f[1], f[2], f[3], f[4], f[5]) } }
+        .map { (it.split('\t') + List(7) { "" }).let { f -> ShelfEntry(f[0], f[1], f[2], f[3], f[4], f[5], label = f[6]) } }
 }
 
 /** What you wrote: typed text, or a pen page saved as a PNG (path from the notes folder). */
@@ -158,9 +164,17 @@ class Source(val entry: ShelfEntry) {
 
 object Study {
     const val DIR = "_boox"
-    fun dataPath(slug: String) = "$DIR/data/$slug.json"
-    fun sheetPath(slug: String) = "$DIR/sources/$slug.norg"
-    fun inkDir(slug: String) = "$DIR/ink/$slug"
+    /** A source's data (JSON, for the app), next to its PDF; synced to the laptop. */
+    fun dataPath(e: ShelfEntry) = "${e.box}/${e.slug}.json"
+    /** A source's sheet (Norg, text only), next to its PDF; synced to the laptop. */
+    fun sheetPath(e: ShelfEntry) = "${e.box}/${e.slug}.norg"
+    /**
+     * A source's handwriting (strokes per page, pen pages, passage pictures):
+     * `_ink/<project>/<slug>`. `_ink` is a Syncthing folder of its own, sent one way to a
+     * backup on the laptop outside `~/notes`; the notes folder ignores it on both sides.
+     */
+    fun inkDir(e: ShelfEntry) = "$INK/${e.community.ifBlank { Tree.parent(e.box) }}/${e.slug}"
+    const val INK = "_ink"
     const val REVIEW = "$DIR/review.tsv"
     const val STATE = "$DIR/state.json"
 
@@ -171,7 +185,7 @@ object Study {
 
     fun load(tree: Tree, e: ShelfEntry): Source {
         val s = Source(e)
-        val o = tree.readText(dataPath(e.slug))?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return s
+        val o = tree.readText(dataPath(e))?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return s
         s.lastPage = o.optInt("lastPage")
         s.pages = o.optInt("pages")
         o.optJSONArray("visited")?.let { a -> for (i in 0 until a.length()) s.visited.add(a.getInt(i)) }
@@ -187,24 +201,107 @@ object Study {
 
     /**
      * Every source with something written on it or on the shelf: the shelf's, then those
-     * whose PDF has left the shelf but whose data is still in `_boox/data/`.
+     * whose PDF has left the shelf but whose data is still in a project's `boox/` folder.
      */
     fun all(tree: Tree): List<Source> {
         val shelf = Shelf.load(tree)
-        val on = shelf.map { it.slug }.toSet()
-        val gone = tree.list("$DIR/data").filter { it.name.endsWith(".json") }
-            .mapNotNull { f -> f.name.removeSuffix(".json").takeIf { it !in on }?.let { offShelf(tree, it) } }
+        val on = shelf.map { dataPath(it) }.toSet()
+        val gone = boxes(tree).flatMap { box ->
+            tree.list(box).filter { it.name.endsWith(".json") && "$box/${it.name}" !in on }
+                .mapNotNull { offShelf(tree, box, it.name.removeSuffix(".json")) }
+        }
         return (shelf + gone).map { load(tree, it) }
     }
 
+    private var boxCache: Pair<Long, List<String>>? = null
+
+    /** The projects' `boox/` folders (a minute's cache: listing every project folder is slow). */
+    private fun boxes(tree: Tree): List<String> {
+        boxCache?.let { (t, b) -> if (System.currentTimeMillis() - t < 60_000) return b }
+        val b = tree.list("").filter { it.isDir && !it.name.startsWith("_") }
+            .mapNotNull { d -> "${d.name}/boox".takeIf { tree.isDir(it) } }
+        boxCache = System.currentTimeMillis() to b
+        return b
+    }
+
     /** A source no longer on the shelf, rebuilt from what its data file remembers. */
-    private fun offShelf(tree: Tree, slug: String): ShelfEntry? {
-        val o = tree.readText(dataPath(slug))?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-        val com = o.optString("community")
-        // the slug is the data file's name, whatever the shelf path was
-        val shelf = Tree.join(Tree.parent(o.optString("shelf")).ifBlank { "_shelf/$com" }, "$slug.pdf")
-        return ShelfEntry(shelf, o.optString("original"), com, o.optString("card"),
-            o.optString("title").ifBlank { slug }, "", onShelf = false)
+    private fun offShelf(tree: Tree, box: String, slug: String): ShelfEntry? {
+        val o = tree.readText("$box/$slug.json")?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        if (!o.has("items") && !o.has("source")) return null          // not a source's data
+        return ShelfEntry("$box/$slug.pdf", o.optString("original"), o.optString("community").ifBlank { Tree.parent(box) },
+            o.optString("card"), o.optString("title").ifBlank { slug }, "", onShelf = false, label = o.optString("label"))
+    }
+
+    /**
+     * Once, from the earlier layouts. First: each source's data, sheet and ink move from
+     * `_boox/data`, `_boox/sources` and `_boox/ink` next to its PDF (the ink to `_ink`).
+     * Then: ink that sat next to the PDFs for a while (`<project>/boox/ink/<slug>`) moves to
+     * `_ink` too. The picture paths in the data are rewritten, the emptied folders go.
+     * Pictures are copied first and the old ones deleted only once the data points at the
+     * copies. Returns how many sources moved.
+     */
+    fun migrate(tree: Tree): Int {
+        val shelf = Shelf.load(tree).associateBy { it.slug }
+        var moved = 0
+        for (f in tree.list("$DIR/data").filter { it.name.endsWith(".json") }) {
+            val slug = f.name.removeSuffix(".json")
+            val o = tree.readText(f.path)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: continue
+            val com = o.optString("community").ifBlank { shelf[slug]?.community.orEmpty() }
+            if (com.isBlank()) { android.util.Log.w("BooxMigrate", "no project for $slug: left in place"); continue }
+            val box = "$com/boox"
+            val e = shelf[slug] ?: ShelfEntry("$box/$slug.pdf", o.optString("original"), com, o.optString("card"),
+                o.optString("title").ifBlank { slug }, "", onShelf = false, label = o.optString("label"))
+            val to = inkDir(e) + "/"
+            val copied = copyFiles(tree, "$DIR/ink/$slug", to)
+            val fixed = rewrite(o, "$DIR/ink/$slug/", to) as JSONObject
+            fixed.put("shelf", e.shelf).put("community", com).put("label", e.label)
+            tree.writeText(dataPath(e), fixed.toString(1))
+            tree.delete(f.path)
+            tree.delete("$DIR/sources/$slug.norg")
+            save(tree, load(tree, e))                 // its sheet, rewritten in the new place (text only)
+            copied.forEach { tree.delete(it) }
+            removeIfEmpty(tree, "$DIR/ink/$slug")
+            moved++
+        }
+        for (d in listOf("$DIR/ink", "$DIR/data", "$DIR/sources")) removeIfEmpty(tree, d)
+        boxCache = null
+        for (box in boxes(tree)) {
+            val inkRoot = "$box/ink"
+            if (!tree.isDir(inkRoot)) continue
+            val com = Tree.parent(box)
+            for (d in tree.list(inkRoot).filter { it.isDir }) {
+                val to = "$INK/$com/${d.name}/"
+                val copied = copyFiles(tree, d.path, to)
+                val data = "$box/${d.name}.json"
+                tree.readText(data)?.let { runCatching { JSONObject(it) }.getOrNull() }?.let { o ->
+                    tree.writeText(data, (rewrite(o, "${d.path}/", to) as JSONObject).toString(1))
+                }
+                copied.forEach { tree.delete(it) }
+                removeIfEmpty(tree, d.path)
+                moved++
+            }
+            removeIfEmpty(tree, inkRoot)
+        }
+        boxCache = null
+        return moved
+    }
+
+    /** Copy the files of [from] into [to] (a folder path ending in "/"); returns the copied originals. */
+    private fun copyFiles(tree: Tree, from: String, to: String): List<String> =
+        tree.list(from).filter { !it.isDir }.mapNotNull { f ->
+            tree.readBytes(f.path)?.let { b -> tree.write(to + f.name, b); f.path }
+        }
+
+    private fun removeIfEmpty(tree: Tree, dir: String) {
+        if (tree.isDir(dir) && tree.list(dir).isEmpty()) tree.delete(dir)
+    }
+
+    /** A copy of a JSON value with every string starting [from] starting [to] instead. */
+    private fun rewrite(v: Any?, from: String, to: String): Any? = when (v) {
+        is JSONObject -> JSONObject().also { o -> v.keys().forEach { k -> o.put(k, rewrite(v.get(k), from, to)) } }
+        is JSONArray -> JSONArray().also { a -> for (i in 0 until v.length()) a.put(rewrite(v.get(i), from, to)) }
+        is String -> if (v.startsWith(from)) to + v.removePrefix(from) else v
+        else -> v
     }
 
     /** Delete a note or question, and the pictures that were only its own. */
@@ -222,16 +319,18 @@ object Study {
     fun save(tree: Tree, s: Source) {
         val o = JSONObject().put("source", s.slug).put("title", s.entry.title).put("shelf", s.entry.shelf)
             .put("original", s.entry.original).put("community", s.entry.community).put("card", s.entry.card)
+            .put("label", s.entry.label)
             .put("lastPage", s.lastPage).put("pages", s.pages).put("visited", JSONArray(s.visited.toList()))
             .put("items", JSONArray(s.items.map { it.json() }))
             .put("highlights", JSONArray(s.highlights.map { it.json() }))
             .put("before", s.before?.json()).put("after", s.after?.json()).put("beforeSkipped", s.beforeSkipped)
             .put("toc", JSONArray(s.toc.map { JSONArray(listOf(it.first, it.second, it.third)) }))
-        tree.writeText(dataPath(s.slug), o.toString(1))
-        tree.writeText(sheetPath(s.slug), sheet(s))
+        tree.writeText(dataPath(s.entry), o.toString(1))
+        tree.writeText(sheetPath(s.entry), sheet(s))
     }
 
-    private fun img(path: String) = if (path.isBlank()) "" else ".image ../" + path.removePrefix("$DIR/")
+    /** Handwriting stays on the Boox: the sheet says where it is instead of showing it. */
+    private const val HANDWRITTEN = "(handwritten, on the Boox)"
 
     /** The sheet: notes and questions in page order, as Norg the laptop can search and open. */
     fun sheet(s: Source): String {
@@ -242,14 +341,14 @@ object Study {
             .append("\nreading: ").append(s.entry.card).append("\nwritten-on: boox\ncreated: ").append(created)
             .append("\nupdated: ").append(today()).append("\n@end\n\n")
             .append("Written by the Boox app from what you write while reading. The Boox owns this file:\n")
-            .append("edits made here are overwritten.\n\n")
+            .append("edits made here are overwritten. Handwriting stays on the Boox; this sheet has the text.\n\n")
         fun content(c: Content, ind: String) {
             if (c.text.isNotBlank()) c.text.trim().lines().forEach { b.append(ind).append(it).append('\n') }
-            if (c.ink.isNotBlank()) b.append(ind).append(img(c.ink)).append('\n')
+            else if (c.ink.isNotBlank()) b.append(ind).append(HANDWRITTEN).append('\n')
         }
         fun passage(it: Item, ind: String) {
             if (it.passage.isNotBlank()) b.append(ind).append("> ").append(it.passage.replace('\n', ' ').trim()).append('\n')
-            else if (it.passageImg.isNotBlank()) b.append(ind).append(img(it.passageImg)).append('\n')
+            else if (it.passageImg.isNotBlank()) b.append(ind).append("(a passage marked on the page; its picture is on the Boox)\n")
         }
         fun reflection(title: String, r: Reflection?, prompts: Map<String, String>) {
             if (r == null) return
@@ -281,10 +380,9 @@ object Study {
         if (qs.isNotEmpty()) {
             b.append("* Questions\n")
             for (q in qs) {
-                val head = q.body.text.lines().firstOrNull()?.trim().orEmpty().ifBlank { "(handwritten)" }
+                val head = q.body.text.lines().firstOrNull()?.trim().orEmpty().ifBlank { HANDWRITTEN }
                 b.append("  ** ").append(head).append(if (q.origin == "before") " (before reading)\n" else " (p. ${q.page + 1})\n")
                 if (q.body.text.lines().size > 1) content(Content(q.body.text.lines().drop(1).joinToString("\n")), "     ")
-                if (q.body.ink.isNotBlank()) b.append("     ").append(img(q.body.ink)).append('\n')
                 passage(q, "     ")
                 when (q.status) {
                     "open" -> b.append("     - ( ) not answered yet\n")

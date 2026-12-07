@@ -11,10 +11,12 @@ import android.provider.DocumentsContract.Document
  * The notes folder, reached through the storage access framework (the folder the user
  * picked once, permission persisted).
  *
- * Paths are relative to the notes folder and use "/" ("pmls/index.norg"). The app reads
- * anywhere, but writes only below [WRITABLE]: `inbox/phone/` (captures for the laptop)
- * and `_boox/` (the app's own data). Every other file belongs to the laptop, and a second
- * writer would make Syncthing produce conflict copies.
+ * Paths are relative to the notes folder and use "/" ("pmls/boox/may.pdf"). The Boox has
+ * only what it needs from the laptop: the shelf list (`_boox/shelf.tsv`) and each source's
+ * PDF in its project's `boox/` folder. It writes only where [writable] says: next to the
+ * PDFs (a source's data and sheet, never the PDF), `_ink/` (handwriting), `_boox/` (review
+ * log, state; not the shelf list) and `inbox/phone/` (fleeting notes for the laptop). Every other file belongs
+ * to the laptop, and a second writer would make Syncthing produce conflict copies.
  */
 class Tree(ctx: Context, val root: Uri) {
     private val cr = ctx.contentResolver
@@ -25,7 +27,17 @@ class Tree(ctx: Context, val root: Uri) {
     }
 
     companion object {
-        val WRITABLE = listOf("inbox/phone/", "_boox/")
+        private val BOOX_DIR = Regex("^[^/_.][^/]*/boox(/.*)?$")
+
+        /** Whether the Boox may write [p] (a normalized path). */
+        fun writable(p: String): Boolean = when {
+            p == "_boox/shelf.tsv" -> false                 // written by notes-shelf on the laptop
+            p == "_boox" || p.startsWith("_boox/") -> true
+            p == "inbox/phone" || p.startsWith("inbox/phone/") -> true
+            p == "_ink" || p.startsWith("_ink/") -> true      // handwriting: its own folder, a one-way backup
+            BOOX_DIR.matches(p) -> !p.endsWith(".pdf", ignoreCase = true)   // the PDFs are the laptop's
+            else -> false
+        }
         private val COLS = arrayOf(
             Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
             Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED,
@@ -101,7 +113,7 @@ class Tree(ctx: Context, val root: Uri) {
     // ------------------------------------------------------------------ writing
     private fun check(path: String) {
         val p = normalize(path)
-        require(WRITABLE.any { p.startsWith(it) || "$p/" == it }) { "the Boox writes only inbox/phone and _boox: $path" }
+        require(writable(p)) { "the Boox writes only next to its PDFs, in _boox and in inbox/phone: $path" }
     }
 
     /** Make a folder (and its parents) inside a writable area. */
@@ -110,7 +122,7 @@ class Tree(ctx: Context, val root: Uri) {
         check(dir)
         val up = parent(dir)
         if (!isDir(up)) {
-            if (WRITABLE.any { (up + "/").startsWith(it) }) mkdirs(up)
+            if (writable(up)) mkdirs(up)
             else if (!isDir(up)) throw IllegalStateException("missing folder $up")
         }
         DocumentsContract.createDocument(cr, uri(up), Document.MIME_TYPE_DIR, name(dir))

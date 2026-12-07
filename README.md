@@ -169,17 +169,18 @@ beside it. Filing a photo note moves its photos to `<community>/media/`.
 ## Boox reader
 
 `android/` is a reader and study app for an Onyx Boox (tested on a Max Lumi,
-Android 10), built on the synced `~/notes`. It reads your notes as the laptop
-sees them, and is its own PDF reader: you mark and write on the page with the
-pen, and each note or question keeps its page and passage, with no filing. Questions stay open
-until you answer them, then come back for review on a schedule (your saved
-answer is the check). No LLM, no network: files come and go through Syncthing.
+Android 10). The Boox gets only its PDFs from the laptop, and the app is their
+reader: you mark and write on the page with the pen, and each note or question
+keeps its page and passage, with no filing. Questions stay open until you answer
+them, then come back for review on a schedule (your saved answer is the check).
+The laptop's notes get the text of what you write; handwriting stays on the
+Boox, with a one-way backup outside `~/notes`. No LLM, no network: files come and go through Syncthing.
 Why each tool is there, and what it can't do, is in
 [android/DESIGN.md](android/DESIGN.md).
 
-**Put sources on the tablet.** Only `~/notes` syncs, so a PDF you want to read
-there goes on the shelf, a copy in `~/notes/_shelf/<community>/` (a btrfs
-reflink: no extra space, and the original is never touched):
+**Put sources on the tablet.** A PDF you want to read there goes on the shelf, a
+copy in its project's `~/notes/<project>/boox/` (a btrfs reflink: no extra space,
+and the original is never touched), listed in `~/notes/_boox/shelf.tsv`:
 
 ```bash
 notes-shelf add ~/Master/3sem/PMLS/books/may-1973.pdf   # its community is found from the path
@@ -205,16 +206,24 @@ turn on USB debugging and allow this laptop.
 
 **Permissions.** The app asks for none. On first start it asks for the notes
 folder through Android's folder picker (in the picker's ⋮ menu, "Show internal
-storage" first): pick the folder Syncthing keeps as `notes`. It reads all of it
-and writes only to `inbox/phone/` (fleeting notes, which the laptop turns into
-inbox notes) and `_boox/` (its own data), so no file ever has two writers:
+storage" first): pick the folder Syncthing keeps as `notes`. The Boox has only
+its shelf there. The app writes next to each PDF (never the PDF itself), in
+`_ink/` (handwriting), `_boox/` (not `shelf.tsv`, which is the laptop's) and in
+`inbox/phone/`, so no file ever has two writers:
 
 ```text
-_boox/sources/<slug>.norg   a source's sheet: notes and questions by page (Norg, searchable)
-_boox/data/<slug>.json      the same for the app, with where you are in the source
-_boox/ink/<slug>/           pen strokes per page, and each pen note as a PNG
-_boox/review.tsv            one line per review; the schedule is worked out from it
+<project>/boox/<slug>.norg      a source's sheet: notes and questions by page (Norg, text only, searchable)
+<project>/boox/<slug>.json      the same for the app, with where you are in the source
+_ink/<project>/<slug>/          pen strokes, pen notes, passage pictures (Boox; backed up one way)
+_boox/review.tsv                one line per review; the schedule is worked out from it
+inbox/phone/boox-<time>.md      fleeting notes, as text, for the laptop's inbox
 ```
+
+The notes folder ignores `_ink/`, so handwriting never enters `~/notes`; the sheet
+says *(handwritten, on the Boox)* where a note, answer or Before/After part was written
+by hand. `_ink/` is its own Syncthing folder, send-only on the Boox and received on the
+laptop in `~/.local/share/boox-ink` (a backup, outside `~/notes`, not searched). The app has no notes reader: notes
+are read and written on the laptop.
 
 On the Boox the pen uses Onyx's pen SDK (fast ink in the panel's own mode),
 falling back to plain Android drawing elsewhere. Volume keys turn pages.
@@ -226,10 +235,11 @@ card shows what it points to without leaving the page, as in sioyek; it finds th
 by the text, so it works on PDFs without links. "Go to" jumps there with a way back.
 `android/testdata/reference-test.tex` builds a test book for it (`latexmk -pdf`), with
 what each tap should show.
-Questions written with the pen are read by the Boox's own handwriting recognizer
-(the keyboard's, in Onyx's `ksync` app) as you write, without opening the keyboard:
-a "Reads as" line shows the text, which you can correct, and only the text is kept.
-Notes stay ink. The look follows the
+Questions and fleeting notes (the Write tab) written with the pen are read by the
+Boox's own handwriting recognizer (the keyboard's, in Onyx's `ksync` app) as you
+write, without opening the keyboard: a "Reads as" line shows the text, which you can
+correct, and only the text is kept or sent. Notes and answers stay handwriting, on
+the Boox. The look follows the
 Exam Session page in black and white, with its fonts bundled (EB Garamond and IBM Plex
 Mono, SIL Open Font License, in `android/app/src/main/assets/`).
 

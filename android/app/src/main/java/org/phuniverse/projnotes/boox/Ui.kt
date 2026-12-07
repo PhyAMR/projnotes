@@ -273,7 +273,7 @@ object Ui {
         orientation = LinearLayout.HORIZONTAL
         val tabs = listOf(
             Triple("today", R.drawable.ic_today, "Today"), Triple("shelf", R.drawable.ic_shelf, "Shelf"),
-            Triple("notes", R.drawable.ic_notes, "Notes"), Triple("review", R.drawable.ic_review, "Review"),
+            Triple("review", R.drawable.ic_review, "Review"),
             Triple("write", R.drawable.ic_write, "Write"))
         for ((key, res, cap) in tabs) {
             val cell = FrameLayout(a)

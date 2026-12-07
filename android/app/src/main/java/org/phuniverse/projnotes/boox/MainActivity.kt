@@ -66,7 +66,17 @@ class MainActivity : Activity() {
         if (uri != null && contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }) {
             tree = Tree(this, uri)
             push(TodayScreen(this))
+            migrate()
         } else push(PickScreen(this))
+    }
+
+    /** Once: move each source's notes next to its PDF and its ink to `_ink/` (Study.migrate). */
+    private fun migrate() {
+        val t = tree ?: return
+        bg {
+            val n = Study.migrate(t)
+            if (n > 0) main.post { toast("Moved the notes and ink of ${plural(n, "source")} to the new layout"); refresh() }
+        }
     }
 
     fun pickFolder() {
@@ -87,6 +97,7 @@ class MainActivity : Activity() {
         tree = Tree(this, uri)
         while (stack.isNotEmpty()) stack.removeAt(stack.size - 1).close()
         push(TodayScreen(this))
+        migrate()
     }
 
     fun push(s: Screen) {
@@ -120,7 +131,6 @@ class MainActivity : Activity() {
         }
         val s: Screen = when (key) {
             "shelf" -> ShelfScreen(this)
-            "notes" -> NoteScreen(this, "index.norg", tab = true)
             "review" -> ReviewScreen(this)
             else -> TodayScreen(this)
         }

@@ -40,16 +40,14 @@ object Capture {
     }.onFailure { a.toast("Could not save: ${it.message}") }.getOrNull()
 
     /**
-     * A fleeting note for the laptop's inbox: typed text as `inbox/phone/boox-<time>.md`, a pen
-     * page as `inbox/phone/boox-<time>.png`. Written under a hidden name and renamed, so the
-     * laptop never picks up half a file.
+     * A fleeting note for the laptop's inbox, as text only: `inbox/phone/boox-<time>.md` (the
+     * laptop marks boox-… captures `via: boox`). Handwriting never leaves the Boox, so a pen
+     * page is read by the recognizer first and only its text is sent. Written under a hidden
+     * name and renamed, so the laptop never picks up half a file.
      */
     fun save(a: MainActivity, r: PenPadScreen.Result): Boolean = runCatching {
-        val t = a.tree!!
-        val stamp = Study.stamp()
-        // boox-…: the laptop marks these `via: boox` and titles pen pages by their time
-        if (r.text.isNotBlank()) t.writeText("inbox/phone/boox-$stamp.md", r.text.trim() + "\n", atomic = true)
-        r.png?.let { t.write("inbox/phone/boox-$stamp.png", it, atomic = true) }
+        if (r.text.isBlank()) { a.toast("Nothing to send"); return false }
+        a.tree!!.writeText("inbox/phone/boox-${Study.stamp()}.md", r.text.trim() + "\n", atomic = true)
         a.toast("Sent to the laptop's inbox with the next sync")
         true
     }.onFailure { a.toast("Could not save: ${it.message}") }.getOrDefault(false)
@@ -60,9 +58,9 @@ object Capture {
  * about (the passage, or the question you answer) and a one-line prompt. Back keeps what you
  * wrote; the bin throws it away (tap twice).
  *
- * A question is kept as text only: the Boox's recognizer reads the handwriting, you can
- * correct what it read, and the ink is not saved. Notes, answers and fleeting notes keep
- * their ink.
+ * A question, and a fleeting note for the laptop, are kept as text only: the Boox's
+ * recognizer reads the handwriting, you can correct what it read, and the ink is not
+ * saved. Notes and answers keep their ink, which stays on the Boox.
  */
 class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: String,
                    private val context: Context?, private val onSave: (Result) -> Boolean) : Screen(a) {
@@ -72,14 +70,16 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
 
     private var strokes: List<Stroke> = emptyList()
     private var typed = ""
-    private val question = mode == Mode.QUESTION
+    /** Kept as text only (a question, or a fleeting note: the laptop gets no handwriting). */
+    private val question = mode == Mode.QUESTION || mode == Mode.FLEETING
     /**
-     * Questions are short and kept as text: the Boox's own recognizer (the keyboard's) reads
-     * them as you write, and the line above the page shows the text. Without the recognizer
-     * a question is typed. Notes are not read here: they wait for the laptop's OCR.
+     * Questions and fleeting notes are kept as text: the Boox's own recognizer (the
+     * keyboard's) reads them as you write, and the line above the page shows the text.
+     * Without the recognizer they are typed. Notes and answers are not read here.
      */
     private val reading = question && Hwr.available(a)
     private var typing = question && !reading
+    private val what = if (mode == Mode.FLEETING) "note" else "question"
     private var erasing = false
     private var discardArmed = false
     private var deleteArmed = false
@@ -116,8 +116,8 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
             setTextColor(Ui.INK)
             setHintTextColor(Ui.INK)
             hint = when {
-                question && !reading -> "Type your question (the Boox's handwriting reader is not available here)"
-                question -> "Type or correct your question"
+                question && !reading -> "Type your $what (the Boox's handwriting reader is not available here)"
+                question -> "Type or correct your $what"
                 else -> "Type here"
             }
             val p = Ui.dp(a, 20f)
@@ -206,7 +206,8 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
 
     private fun readsText(): String = when {
         unread -> "could not read the handwriting: write it again, or type it"
-        strokes.isEmpty() -> "write your question below; only this text is kept"
+        strokes.isEmpty() -> if (mode == Mode.FLEETING) "write below; only this text goes to the laptop"
+            else "write your question below; only this text is kept"
         readOf === strokes -> read ?: "(nothing read yet: write more clearly, or type it)"
         else -> "…"
     }
@@ -290,7 +291,7 @@ fun answer(a: MainActivity, entry: ShelfEntry, q: Item, after: () -> Unit = {}) 
         val item = src.items.firstOrNull { it.id == q.id } ?: return@PenPadScreen false
         if (r.notHere) item.status = "nothere"
         else {
-            item.answer = Capture.store(a, Study.inkDir(entry.slug) + "/${item.id}-answer", r) ?: return@PenPadScreen false
+            item.answer = Capture.store(a, Study.inkDir(entry) + "/${item.id}-answer", r) ?: return@PenPadScreen false
             item.status = "answered"
             item.answered = Study.today()
         }
@@ -315,7 +316,7 @@ class SheetScreen(a: MainActivity, private val entry: ShelfEntry, private val go
         val review = Review(tree)
         doc.meta("${entry.community} · ${plural(src.highlights.size, "highlight")} · ${plural(src.questions.size, "question")}, " +
             "${src.open.size} open · ${plural(src.notes.size, "note")}")
-        if (entry.card.isNotBlank()) doc.row("Reading card", entry.card, "note:${entry.card}")
+        if (entry.card.isNotBlank()) doc.meta("Reading card, on the laptop: ${entry.card}")
         reflection(doc, "Before reading", src.before, Reflection.BEFORE, "before",
             if (src.beforeSkipped) "skipped · tap to write it anyway" else "not written · tap to write", maxH)
         reflection(doc, "After reading", src.after, Reflection.AFTER, "after", "not written · tap to write", maxH)
