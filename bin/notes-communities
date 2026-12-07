@@ -129,9 +129,25 @@ def community_line(h: ns.Community, on_boox: "boox.Summary") -> list[str]:
         line = f"     - no synthesis yet: {{:{h.slug}/readings/{c.stem}:}}[{ns.read_meta(c).get('title', c.stem)}]"
         s = after.get(str(c.relative_to(ns.NOTES)))
         if s:  # the After page (claim, method, what I don't get) is the synthesis's first draft
-            line += f" · After page on the Boox: {{:_boox/sources/{s.slug}:}}[sheet]"
+            line += f" · After page on the Boox: {{:{link(s)}:}}[sheet]"
         out.append(line)
     return out
+
+
+def link(s: "boox.Source") -> str:
+    """Give a Norg link target for a source's sheet, from the home page.
+
+    Parameters
+    ----------
+    s : boox.Source
+        The source.
+
+    Returns
+    -------
+    str
+        The sheet's path from ~/notes without ``.norg``, e.g. ``pmls/boox/may``.
+    """
+    return str(s.sheet.relative_to(ns.NOTES).with_suffix(""))
 
 
 def boox_section(s: "boox.Summary") -> list[str]:
@@ -160,7 +176,7 @@ def boox_section(s: "boox.Summary") -> list[str]:
             bits.append(f"{len(x.open)} open")
         if x.after:
             bits.append("finished: After page written")
-        lines.append(f"  - {{:_boox/sources/{x.slug}:}}[{x.title}] ({', '.join(bits)})")
+        lines.append(f"  - {{:{link(x)}:}}[{x.title}] ({', '.join(bits)})")
     return lines + [""]
 
 

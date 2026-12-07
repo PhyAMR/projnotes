@@ -6,11 +6,12 @@
   notes-boox questions --all       every question, with its state and next review
   notes-boox check                 what doesn't match between the Boox's data and the laptop
 
-Read only: the Boox app writes ~/notes/_boox and inbox/phone, and nothing on the
-laptop writes _boox (so Syncthing never sees two writers). Questions are the
-text the Boox's recognizer read; the few written before it was in the app show
-as "(handwritten)" with the PNG to open. The review schedule is the app's,
-worked out from _boox/review.tsv the same way.
+Read only: the Boox app writes its notes next to each shelved PDF
+(~/notes/<project>/boox/), _boox/review.tsv and inbox/phone, and nothing on the
+laptop writes them (so Syncthing never sees two writers). Questions are the
+text the Boox's recognizer read; handwriting stays on the Boox, so the few
+written before that show as "(handwritten, on the Boox)". The review schedule is
+the app's, worked out from _boox/review.tsv the same way.
 """
 from __future__ import annotations
 
@@ -130,8 +131,6 @@ def questions(which: str | None, every: bool) -> None:
                     state = {"open": "open", "nothere": "the text doesn't answer it"}.get(q.status, q.status)
                 state = f"  {D}[{state}]{X}"
             print(f"  - {q.label}  {D}{q.where}{X}{state}")
-            if q.ink and q.label == "(handwritten)":
-                print(f"    {D}{ns.tilde(ns.NOTES / q.ink)}{X}")
             if q.passage:
                 print(f"    {D}> {q.passage[:110]}{'…' * (len(q.passage) > 110)}{X}")
             shown += 1

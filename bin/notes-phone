@@ -1,21 +1,34 @@
 #!/usr/bin/env python3
-"""notes-phone: the phone side of ~/notes (Syncthing, captures, OCR).
+"""notes-phone: the Boox side of ~/notes (Syncthing, captures, OCR).
 
   notes-phone setup            Syncthing on this laptop: start it, share ~/notes
-                               as the folder "notes" (no .git), show this laptop's ID
-  notes-phone pair [ID]        accept the phone and share ~/notes with it
-  notes-phone status           Syncthing, the phone, sync conflicts, captures waiting
+                               as the folder "notes", show this laptop's ID
+  notes-phone pair [ID]        accept the Boox and share ~/notes with it
+  notes-phone status           Syncthing, the Boox, sync conflicts, captures waiting
+  notes-phone ignores          (re)write ~/notes/.stignore: what the Boox gets, and
+                               that its handwriting never comes to the laptop
+  notes-phone backup           share the folder "boox-ink": the Boox's handwriting,
+                               backed up in ~/.local/share/boox-ink (receive only)
   notes-phone convert [--wait] turn phone captures into inbox notes (the watcher runs
                                this); --wait waits for text still being typed
   notes-phone ocr IMAGE…       print what OCR reads in a photo; nothing changes
   notes-phone ocr-setup        install OCRia-nano-1 (liteparse and the model, ~95 MB)
                                in ~/.local/share/notes-ocr; run again to repair it
 
-Captures: text (.txt/.md/.norg) and photos written to ~/notes/inbox/phone on
-the phone become ~/notes/inbox/<time>.norg on the laptop (via: phone),
-photos with a "Machine transcription" (OCRia-nano-1, or Tesseract when it
-isn't installed; only when it is confident). PDFs stay there for notes-file.
-Then the filing window takes over.
+The Boox is the only device. It gets the PDFs on its shelf
+(~/notes/<project>/boox/*.pdf) and nothing else from the laptop; the laptop
+gets what it writes as text (sheets, data, review log, captures). Its
+handwriting (ink, pen pages) lives in the Boox's notes/_ink, which the notes
+folder ignores; a second folder, "boox-ink", backs it up one way into
+~/.local/share/boox-ink: outside ~/notes, not searched, not in git, never sent
+back, and nothing deleted on the Boox is lost there (trashcan versioning, kept
+for good). The name is from when the device was meant to be a phone.
+
+Captures: text (.txt/.md/.norg) written to ~/notes/inbox/phone becomes
+~/notes/inbox/<time>.norg on the laptop (via: boox for boox-… files, else
+via: phone). Photos dropped there get a "Machine transcription" (OCRia-nano-1,
+or Tesseract when it isn't installed; only when it is confident). PDFs stay
+there for notes-file. Then the filing window takes over.
 """
 from __future__ import annotations
 
@@ -35,11 +48,22 @@ import capture  # noqa: E402
 import notesys as ns  # noqa: E402
 
 FOLDER_ID = "notes"
-STIGNORE = """// Syncthing ignore list for ~/notes (laptop side; written by notes-phone setup).
-// The phone gets everything else: notes, index.norg, the map, the inbox.
-.git
-_map/network
+INK_ID = "boox-ink"
+INK_DIR = Path(os.environ.get("XDG_DATA_HOME") or ns.HOME / ".local/share") / "boox-ink"
+STIGNORE = """// Syncthing ignore list for ~/notes (laptop side; written by notes-phone ignores).
+// The Boox gets its shelf (the PDFs in <project>/boox/) and writes its notes next
+// to them, _boox/ (review log, state) and inbox/phone (captures). Everything else
+// stays on the laptop. Its handwriting stays on the Boox: ink folders and pen
+// pages are never taken in. First match wins; each pattern covers what is below it.
+/*/boox/ink
+/_boox/ink
+/inbox/phone/*.png
+!/*/boox
+!/_boox
+!/inbox/phone
+*
 """
+STIGNORE_MINE = "// Syncthing ignore list for ~/notes (laptop side; written by notes-phone"
 LITEPARSE, OCRIA = "liteparse==2.22.0", "ocria-nano@1.0.1"   # pinned: the version tested here
 B, D, G, Y, R, X = "\033[1m", "\033[2m", "\033[32m", "\033[33m", "\033[31m", "\033[0m"
 
@@ -157,10 +181,7 @@ def setup() -> None:
         time.sleep(0.5)
     else:
         sys.exit("Syncthing didn't answer; see  journalctl --user -u syncthing")
-    ign = ns.NOTES / ".stignore"
-    if not ign.exists():
-        ign.write_text(STIGNORE)
-        print(f"wrote {ns.tilde(ign)} (.git and the network export stay on the laptop)")
+    write_ignores()
     if folder():
         print(f"{G}~/notes is already shared as \"{FOLDER_ID}\"{X}")
     else:
@@ -215,6 +236,67 @@ def pair(device: str | None) -> None:
           "and give it a folder (e.g. Internal storage/notes).")
 
 
+def boox_devices() -> list[str]:
+    """List the devices the notes folder is shared with, other than this laptop.
+
+    Returns
+    -------
+    list of str
+        Device IDs (the Boox).
+    """
+    f, me = folder(), my_id()
+    return [d["deviceID"] for d in (f or {}).get("devices", []) if d["deviceID"] != me]
+
+
+def backup() -> None:
+    """Share the folder "boox-ink" with the Boox: its handwriting, backed up here, receive only."""
+    if not running():
+        sys.exit("Syncthing isn't running: notes-phone setup")
+    devices = boox_devices()
+    if not devices:
+        sys.exit("No Boox yet: notes-phone pair")
+    INK_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        f = api("GET", f"/rest/config/folders/{INK_ID}")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        f = api("GET", "/rest/config/defaults/folder")
+        f.update(id=INK_ID, label="boox-ink (handwriting backup)", path=str(INK_DIR), type="receiveonly",
+                 fsWatcherEnabled=True,
+                 versioning={"type": "trashcan", "params": {"cleanoutDays": "0"},  # 0: never cleaned out
+                             "cleanupIntervalS": 3600, "fsPath": "", "fsType": "basic"})
+    have = {d["deviceID"] for d in f.get("devices", [])}
+    f["devices"] = f.get("devices", []) + [{"deviceID": d, "introducedBy": "", "encryptionPassword": ""}
+                                           for d in devices if d not in have]
+    api("PUT", f"/rest/config/folders/{INK_ID}", f)
+    print(f"{G}\"{INK_ID}\" is shared with the Boox{X}: receive only, into {ns.tilde(INK_DIR)}; what the "
+          "Boox deletes is kept in its .stversions for good.")
+    print("On the Boox, accept the folder \"boox-ink\": its folder is _ink inside the notes folder "
+          "(e.g. Internal storage/notes/_ink), and its type \"Send Only\".")
+
+
+def write_ignores() -> None:
+    """Write ~/notes/.stignore and have Syncthing load it.
+
+    A list that someone else wrote is left alone (it says so).
+    """
+    ign = ns.NOTES / ".stignore"
+    if ign.exists() and not ign.read_text().startswith(STIGNORE_MINE):
+        print(f"{Y}{ns.tilde(ign)} wasn't written by notes-phone: left as it is{X}")
+        return
+    if not ign.exists() or ign.read_text() != STIGNORE:
+        ign.write_text(STIGNORE)
+        print(f"wrote {ns.tilde(ign)}: the Boox gets its shelf; its handwriting stays on it")
+    if running() and folder():
+        api("POST", f"/rest/db/scan?folder={FOLDER_ID}")  # a scan reloads the list now
+        loaded = (api("GET", f"/rest/db/ignores?folder={FOLDER_ID}") or {}).get("ignore") or []
+        want = [l for l in STIGNORE.splitlines() if l and not l.startswith("//")]
+        if [l for l in loaded if l and not l.startswith("//")] != want:
+            sys.exit(f"{R}Syncthing hasn't loaded the new list yet{X}: run  notes-phone ignores  again")
+        print(f"{G}Syncthing uses it{X}")
+
+
 def status() -> None:
     """Print how Syncthing, the phone and the captures stand."""
     waiting = capture.pending()
@@ -239,13 +321,26 @@ def status() -> None:
             me = my_id()
             phones = [d["deviceID"] for d in f["devices"] if d["deviceID"] != me]
             if not phones:
-                print(f"{Y}no phone yet{X} (notes-phone pair)")
+                print(f"{Y}no Boox yet{X} (notes-phone pair)")
+            ign = ns.NOTES / ".stignore"
+            if not ign.exists() or ign.read_text() != STIGNORE:
+                print(f"{Y}the ignore list is out of date{X} (notes-phone ignores): the Boox may get "
+                      "more than its shelf, or send handwriting here")
             for d in phones:
                 c = conns.get(d, {})
                 last = (seen.get(d, {}).get("lastSeen") or "never")[:16].replace("T", " ")
                 state = f"{G}connected{X}" if c.get("connected") else f"{D}offline, last seen {last}{X}"
                 comp = api("GET", f"/rest/db/completion?folder={FOLDER_ID}&device={d}") or {}
                 print(f"  {names.get(d, d[:7])}: {state}, {comp.get('completion', 0):.0f}% in sync")
+            try:
+                ink = api("GET", f"/rest/db/status?folder={INK_ID}")
+                shared = [d["deviceID"] for d in api("GET", f"/rest/config/folders/{INK_ID}")["devices"] if d["deviceID"] != me]
+                accepted = any((api("GET", f"/rest/db/completion?folder={INK_ID}&device={d}") or {}).get("remoteState") == "valid"
+                               for d in shared)
+                print(f"handwriting backup ({ns.tilde(INK_DIR)}): {ink.get('state')}, {ink.get('localFiles')} files"
+                      + ("" if accepted else f" {Y}(not accepted on the Boox yet){X}"))
+            except urllib.error.HTTPError:
+                print(f"{Y}no handwriting backup{X} (notes-phone backup)")
     print(f"captures waiting to become notes: {len(waiting)}")
     if capture.engine() == "ocria":
         print("OCR: OCRia-nano-1")
@@ -338,6 +433,10 @@ def main() -> None:
         pair(args[1] if len(args) > 1 else None)
     elif cmd == "status":
         status()
+    elif cmd == "ignores":
+        write_ignores()
+    elif cmd == "backup":
+        backup()
     elif cmd == "convert":
         convert("--wait" in args)
     elif cmd == "ocr" and len(args) > 1:

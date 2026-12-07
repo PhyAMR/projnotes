@@ -1,14 +1,20 @@
 """What the Boox wrote, read on the laptop: shelf, sheets, questions, review.
 
-The Boox app (android/) writes only ``~/notes/inbox/phone`` and ``~/notes/_boox``;
-this module only reads ``_boox`` and ``_shelf/shelf.tsv``. The files:
+Each shelved PDF lives in its project's ``boox/`` folder, with what the Boox
+wrote on it beside it. The laptop writes the PDFs and the shelf list, the Boox
+everything else; each file has one writer. Handwriting stays on the Boox: the
+laptop gets text only (``ink`` paths in the data point at files on the Boox).
 
-- ``_shelf/shelf.tsv``: the shelf, written by ``notes-shelf``.
-- ``_boox/data/<slug>.json``: one source as the app keeps it (pages, items,
-  highlights, Before and After pages).
-- ``_boox/sources/<slug>.norg``: the same as a Norg sheet, for search and Neovim.
+- ``_boox/shelf.tsv``: the shelf, written by ``notes-shelf``.
+- ``<community>/boox/<slug>.pdf``: the shelf copy, written by ``notes-shelf``.
+- ``<community>/boox/<slug>.json``: the source as the app keeps it (pages,
+  items, highlights, Before and After pages).
+- ``<community>/boox/<slug>.norg``: the same as a Norg sheet, for search and Neovim.
 - ``_boox/review.tsv``: one line per review attempt (date, question id,
   source, grade); the schedule is worked out from it.
+
+Before 2026-12-08 the shelf was ``_shelf/`` and the Boox's files
+``_boox/{data,sources}/``; those are still read until the app has moved them.
 
 ``Plan`` and ``plan()`` follow the app's ``Review.plan`` (Study.kt) step for step,
 so the laptop and the tablet agree on what is due.
@@ -23,9 +29,12 @@ from pathlib import Path
 import notesys as ns
 
 BOOX = ns.NOTES / "_boox"
-SHELF_TSV = ns.NOTES / "_shelf" / "shelf.tsv"
+SHELF_TSV = BOOX / "shelf.tsv"
+OLD_SHELF_TSV = ns.NOTES / "_shelf" / "shelf.tsv"
 REVIEW_TSV = BOOX / "review.tsv"
-SHELF_FIELDS = ["shelf", "original", "community", "card", "title", "added"]
+# handwriting that must not be on the laptop (the Boox keeps it)
+INK_GLOBS = ("_ink", "*/boox/ink", "_boox/ink", "inbox/phone/boox-*.png")
+SHELF_FIELDS = ["shelf", "original", "community", "card", "title", "added", "label"]
 LADDER = (1, 3, 7, 16, 35, 75)   # days, as Review.LADDER in Study.kt
 PER_DAY = 20                     # the app's daily review cap
 
@@ -92,7 +101,7 @@ class Item:
             The first typed or recognised line, else ``(handwritten)``.
         """
         first = next((l.strip() for l in self.text.splitlines() if l.strip()), "")
-        return first or "(handwritten)"
+        return first or "(handwritten, on the Boox)"
 
     @property
     def where(self) -> str:
@@ -140,6 +149,8 @@ class Source:
         Whether an After page was written.
     synced : float
         When the Boox last saved it (mtime of its data), 0 when never opened.
+    data : Path or None
+        Its data file, None until the Boox has saved it.
     """
     slug: str
     title: str
@@ -155,6 +166,7 @@ class Source:
     before: bool = False
     after: bool = False
     synced: float = 0.0
+    data: Path | None = None
 
     @property
     def sheet(self) -> Path:
@@ -163,9 +175,12 @@ class Source:
         Returns
         -------
         Path
-            ``~/notes/_boox/sources/<slug>.norg`` (it may not exist yet).
+            Next to its data, else ``~/notes/<community>/boox/<slug>.norg`` (it
+            may not exist yet).
         """
-        return BOOX / "sources" / f"{self.slug}.norg"
+        if self.data and self.data.parent.name == "data" and self.data.parent.parent == BOOX:
+            return BOOX / "sources" / f"{self.slug}.norg"  # the old layout
+        return self.data.with_suffix(".norg") if self.data else ns.NOTES / self.community / "boox" / f"{self.slug}.norg"
 
     @property
     def questions(self) -> list[Item]:
@@ -240,10 +255,11 @@ def shelf() -> list[dict[str, str]]:
     list of dict
         One dict per shelved PDF, keyed by ``SHELF_FIELDS``.
     """
-    if not SHELF_TSV.exists():
+    f = SHELF_TSV if SHELF_TSV.exists() else OLD_SHELF_TSV
+    if not f.exists():
         return []
     rows = []
-    for line in SHELF_TSV.read_text(errors="replace").splitlines():
+    for line in f.read_text(errors="replace").splitlines():
         if line.strip() and not line.startswith("#"):
             vals = line.split("\t") + [""] * len(SHELF_FIELDS)
             rows.append(dict(zip(SHELF_FIELDS, vals[:len(SHELF_FIELDS)])))
@@ -256,7 +272,7 @@ def slug_of(shelf_path: str) -> str:
     Parameters
     ----------
     shelf_path : str
-        The ``shelf`` column, e.g. ``_shelf/pmls/may.pdf``.
+        The ``shelf`` column, e.g. ``pmls/boox/may.pdf``.
 
     Returns
     -------
@@ -282,10 +298,11 @@ def sources() -> list[Source]:
     for r in shelf():
         s = slug_of(r["shelf"])
         out[s] = Source(s, r["title"] or s, r["community"], r["card"], r["original"])
-    data_dir = BOOX / "data"
-    for f in sorted(data_dir.glob("*.json")) if data_dir.is_dir() else []:
-        if ".sync-conflict-" in f.name:
-            continue
+    found: dict[str, Path] = {}
+    for f in sorted((BOOX / "data").glob("*.json")) + sorted(ns.NOTES.glob("*/boox/*.json")):
+        if ".sync-conflict-" not in f.name:
+            found[f.stem] = f  # the new layout wins over the old one
+    for f in found.values():
         try:
             o = json.loads(f.read_text(errors="replace"))
         except (OSError, ValueError):
@@ -298,7 +315,7 @@ def sources() -> list[Source]:
         s.items = [_item(i) for i in o.get("items") or [] if isinstance(i, dict)]
         s.highlights = len(o.get("highlights") or [])
         s.before, s.after = bool(o.get("before")), bool(o.get("after"))
-        s.synced = f.stat().st_mtime
+        s.synced, s.data = f.stat().st_mtime, f
         out[f.stem] = s
     return list(out.values())
 
@@ -449,9 +466,13 @@ def problems() -> list[str]:
     for s in sources():
         if s.synced and not s.sheet.exists():
             out.append(f"boox: {s.slug} has data but no sheet ({ns.tilde(s.sheet)})")
-        for i in s.items:
-            if i.ink and not (ns.NOTES / i.ink).exists():
-                out.append(f"boox: {s.slug} {i.kind} {i.id}: its ink {i.ink} hasn't arrived (sync running?)")
+    if (BOOX / "data").is_dir() and any((BOOX / "data").glob("*.json")):
+        out.append("boox: data in the old place (_boox/data); the app moves it into <project>/boox/ when it starts")
+    if OLD_SHELF_TSV.exists():
+        out.append("shelf: still in the old place (~/notes/_shelf); any notes-shelf command moves it")
+    for g in INK_GLOBS:
+        for p in sorted(ns.NOTES.glob(g)):
+            out.append(f"handwriting on the laptop: {ns.tilde(p)} (it belongs on the Boox only)")
     for p in sorted(BOOX.rglob("*.sync-conflict-*")) if BOOX.is_dir() else []:
         out.append(f"sync conflict: {ns.tilde(p)} (only the Boox writes _boox: something else did)")
     return out

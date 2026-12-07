@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""notes-shelf: the sources you read on the Boox, kept in ~/notes/_shelf.
+"""notes-shelf: the PDFs you read on the Boox, kept in each project's boox/ folder.
 
   notes-shelf add PDF... [--community SLUG]   put PDFs on the shelf
   notes-shelf rm PDF...                       take them off (the original stays)
@@ -7,13 +7,15 @@
   notes-shelf sync                            refresh copies whose original changed,
                                               follow originals that moved
 
-Only ~/notes syncs to the tablet, and the sources live in ~/Master and ~/code, so
-a shelved PDF is copied to ~/notes/_shelf/<community>/<title-slug>.pdf (the slug
-also names its sheet on the Boox, _boox/sources/<slug>.norg). On btrfs the copy
-is a reflink: it takes no space until one side changes, and nothing done on the
-tablet reaches the original. ~/notes/_shelf/shelf.tsv records each entry for the
-Boox app: shelf path, original, community, reading card, title, date added. The
-shelf is kept out of git (~/notes/.gitignore).
+The Boox gets PDFs only, and the sources live in ~/Master and ~/code, so a
+shelved PDF is copied to ~/notes/<community>/boox/<title-slug>.pdf. What you
+write on it on the Boox lands next to it: <slug>.norg (the sheet, text only) and
+<slug>.json (the app's data); your handwriting stays on the Boox. On btrfs the
+copy is a reflink: it takes no space until one side changes, and nothing done
+on the tablet reaches the original. ~/notes/_boox/shelf.tsv lists the shelf for
+the Boox app: copy, original, community, reading card, title, date added, the
+community's title (the Boox doesn't get the community pages). The copies are kept out of git (~/notes/.gitignore). A shelf in the old place
+(~/notes/_shelf, used until 2026-12-07) is moved on the first run.
 
 The slug is unique across the whole shelf and never reused, not even after
 `rm`: the Boox keeps a source's notes and questions under it in _boox/, and a
@@ -37,33 +39,118 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import notesys as ns  # noqa: E402
 
-SHELF = ns.NOTES / "_shelf"
-TSV = SHELF / "shelf.tsv"
-BOOX_DATA = ns.NOTES / "_boox" / "data"
+TSV = ns.NOTES / "_boox" / "shelf.tsv"
+OLD_SHELF = ns.NOTES / "_shelf"            # the layout used until 2026-12-07
+OLD_DATA = ns.NOTES / "_boox" / "data"
 # where a moved original is looked for, after its community's folders
 SEARCH = [ns.HOME / d for d in ("Master", "Work", "code", "Documents")] + [ns.DOWNLOADS, ns.NOTES]
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "_shelf", "_boox", ".stversions",
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "_shelf", "_boox", "boox", ".stversions",
              ".claude", "_site", "_freeze", "build"}
-FIELDS = ["shelf", "original", "community", "card", "title", "added"]
+FIELDS = ["shelf", "original", "community", "card", "title", "added", "label"]  # label: the community's title
 HEADER = "# " + "\t".join(FIELDS) + "   (written by notes-shelf; read by the Boox app)\n"
 
 
+def copy_of(community: str, slug: str) -> Path:
+    """Give where a shelved PDF's copy goes.
+
+    Parameters
+    ----------
+    community : str
+        The community slug.
+    slug : str
+        The PDF's slug.
+
+    Returns
+    -------
+    Path
+        ``~/notes/<community>/boox/<slug>.pdf``.
+    """
+    return ns.NOTES / community / "boox" / f"{slug}.pdf"
+
+
+def is_copy(p: Path) -> bool:
+    """Tell whether a path is a shelf copy.
+
+    Parameters
+    ----------
+    p : Path
+        Any path.
+
+    Returns
+    -------
+    bool
+        True for ``~/notes/<community>/boox/*.pdf`` and the old ``~/notes/_shelf``.
+    """
+    p = Path(p)
+    return p.is_relative_to(OLD_SHELF) or (p.parent.name == "boox" and p.parent.parent.parent == ns.NOTES)
+
+
+def read_tsv(f: Path) -> list[dict[str, str]]:
+    """Read a shelf list.
+
+    Parameters
+    ----------
+    f : Path
+        A shelf.tsv.
+
+    Returns
+    -------
+    list of dict
+        One dict per entry, keyed by ``FIELDS``; empty when the file is missing.
+    """
+    if not f.exists():
+        return []
+    rows = []
+    for line in f.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            vals = line.split("\t") + [""] * len(FIELDS)
+            rows.append(dict(zip(FIELDS, vals[:len(FIELDS)])))
+    return rows
+
+
+def migrate() -> None:
+    """Move a shelf from the old layout (~/notes/_shelf) into the projects' boox/ folders.
+
+    Each copy moves to ``<community>/boox/<slug>.pdf`` (same slug), the list to
+    ``_boox/shelf.tsv``; ``_shelf`` is removed once empty. The Boox's own files
+    (sheets, data) are moved by the Boox app, which owns them.
+    """
+    old = OLD_SHELF / "shelf.tsv"
+    if not old.exists():
+        return
+    rows = read_tsv(old) + read_tsv(TSV)
+    for r in rows:
+        src = ns.NOTES / r["shelf"]
+        if not src.is_relative_to(OLD_SHELF):
+            continue
+        dest = copy_of(r["community"], src.stem)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if src.exists() and not dest.exists():
+            src.replace(dest)
+        r["shelf"] = str(dest.relative_to(ns.NOTES))
+        print(f"moved {ns.tilde(src)} → {ns.tilde(dest)}")
+    save(rows)
+    old.unlink()
+    for d in sorted(OLD_SHELF.rglob("*"), reverse=True):
+        if d.is_dir() and not any(d.iterdir()):
+            d.rmdir()
+    if not any(OLD_SHELF.iterdir()):
+        OLD_SHELF.rmdir()
+    else:
+        print(f"left in {ns.tilde(OLD_SHELF)}: files the shelf list didn't name", file=sys.stderr)
+    ignore_in_git()
+
+
 def load() -> list[dict[str, str]]:
-    """Read shelf.tsv.
+    """Read the shelf list, moving an old-layout shelf first.
 
     Returns
     -------
     list of dict
         One dict per entry, keyed by ``FIELDS``.
     """
-    if not TSV.exists():
-        return []
-    rows = []
-    for line in TSV.read_text().splitlines():
-        if line.strip() and not line.startswith("#"):
-            vals = line.split("\t") + [""] * len(FIELDS)
-            rows.append(dict(zip(FIELDS, vals[:len(FIELDS)])))
-    return rows
+    migrate()
+    return read_tsv(TSV)
 
 
 def save(rows: list[dict[str, str]]) -> None:
@@ -74,7 +161,10 @@ def save(rows: list[dict[str, str]]) -> None:
     rows : list of dict
         The entries.
     """
-    SHELF.mkdir(parents=True, exist_ok=True)
+    TSV.parent.mkdir(parents=True, exist_ok=True)
+    titles = {c.slug: c.title for c in ns.communities()}  # the Boox doesn't get the community pages
+    for r in rows:
+        r["label"] = titles.get(r["community"], r.get("label") or r["community"])
     rows = sorted(rows, key=lambda r: (r["community"], r["title"].lower()))
     tmp = TSV.with_suffix(".tmp")
     tmp.write_text(HEADER + "".join("\t".join(r[f].replace("\t", " ") for f in FIELDS) + "\n" for r in rows))
@@ -82,12 +172,14 @@ def save(rows: list[dict[str, str]]) -> None:
 
 
 def ignore_in_git() -> None:
-    """Keep the shelf out of the notes repository: the PDFs are copies."""
+    """Keep the shelf copies out of the notes repository: the PDFs are copies, not notes."""
     gi = ns.NOTES / ".gitignore"
     text = gi.read_text() if gi.exists() else ""
-    if not re.search(r"(?m)^/?_shelf/?$", text):
-        gi.write_text(text.rstrip("\n") + "\n# PDFs copied for the Boox (notes-shelf): copies, not notes\n_shelf/\n")
-        print(f"added _shelf/ to {ns.tilde(gi)}")
+    text = re.sub(r"(?m)^# PDFs copied for the Boox \(notes-shelf\).*\n_shelf/\n?", "", text)
+    if not re.search(r"(?m)^/\*/boox/\*\.pdf$", text):
+        text = text.rstrip("\n") + "\n# PDFs copied for the Boox (notes-shelf): copies, not notes\n/*/boox/*.pdf\n"
+        print(f"added /*/boox/*.pdf to {ns.tilde(gi)}")
+    gi.write_text(text)
 
 
 def clone(src: Path, dest: Path) -> None:
@@ -120,8 +212,8 @@ def find_card(pdf: Path) -> Path | None:
     """
     want = {str(pdf), ns.tilde(pdf)}
     for f in sorted(ns.NOTES.rglob("*.norg")):
-        if any(p.startswith(("_", ".")) for p in f.relative_to(ns.NOTES).parts[:-1]):
-            continue
+        if any(p.startswith(("_", ".")) or p == "boox" for p in f.relative_to(ns.NOTES).parts[:-1]):
+            continue  # the Boox's sheets name the same source, but aren't reading cards
         src = ns.read_meta(f).get("source", "")
         if src and (src in want or str(ns.expand(src)) == str(pdf)):
             return f
@@ -201,7 +293,8 @@ def free_slug(base: str, rows: list[dict[str, str]]) -> str:
     str
         ``base``, or ``base-2``, ``base-3`` … when it is taken.
     """
-    taken = {slug(r) for r in rows} | ({f.stem for f in BOOX_DATA.glob("*.json")} if BOOX_DATA.is_dir() else set())
+    taken = ({slug(r) for r in rows} | {f.stem for f in ns.NOTES.glob("*/boox/*.json")}
+             | ({f.stem for f in OLD_DATA.glob("*.json")} if OLD_DATA.is_dir() else set()))
     s, n = base, 2
     while s in taken:
         s, n = f"{base}-{n}", n + 1
@@ -312,7 +405,7 @@ def add(paths: list[str], community: str | None) -> None:
         if not pdf.is_file() or pdf.suffix.lower() != ".pdf":
             print(f"skip {arg}: not a PDF", file=sys.stderr)
             continue
-        if pdf.is_relative_to(SHELF):
+        if is_copy(pdf):
             print(f"skip {arg}: already a shelf copy", file=sys.stderr)
             continue
         if any(ns.expand(r["original"]) == pdf for r in rows):
@@ -324,7 +417,7 @@ def add(paths: list[str], community: str | None) -> None:
             continue
         card = find_card(pdf)
         title = title_of(pdf, card)
-        dest = SHELF / com / f"{free_slug(ns.slugify(title, words=8), rows)}.pdf"  # the id of its sheet on the Boox
+        dest = copy_of(com, free_slug(ns.slugify(title, words=8), rows))  # the slug names its sheet too
         clone(pdf, dest)
         rows.append(dict(shelf=str(dest.relative_to(ns.NOTES)), original=ns.tilde(pdf), community=com,
                          card=str(card.relative_to(ns.NOTES)) if card else "", title=title, added=ns.today()))
@@ -351,11 +444,11 @@ def rm(paths: list[str]) -> None:
         for r in hit:
             copy = ns.NOTES / r["shelf"]
             copy.unlink(missing_ok=True)
-            if copy.parent != SHELF and copy.parent.is_dir() and not any(copy.parent.iterdir()):
+            if copy.parent.is_dir() and not any(copy.parent.iterdir()):
                 copy.parent.rmdir()
             rows.remove(r)
             print(f"removed {r['shelf']} (the original stays: {r['original']}; "
-                  f"what you wrote on it stays in _boox/data/{slug(r)}.json)")
+                  f"what you wrote on it stays next to it, {slug(r)}.norg)")
     save(rows)
 
 
@@ -372,9 +465,9 @@ def sync() -> None:
                 continue
             old, src = r["original"], moved
             r["original"] = ns.tilde(src)
-            if (h := ns.community_for(src)) and h.slug != r["community"]:
-                r["community"] = h.slug  # the copy stays where it is: its file name is the slug
             print(f"followed {r['shelf']}: {old} → {r['original']}")
+            if (h := ns.community_for(src)) and h.slug != r["community"]:  # the Boox's notes stay put
+                print(f"  it is now under {h.slug}; its copy and notes stay in {r['community']}")
             if r["card"] and (ns.NOTES / r["card"]).exists() and repoint_card(ns.NOTES / r["card"], old, src):
                 print(f"  and its card {r['card']}")
         if not dest.exists() or src.stat().st_mtime > dest.stat().st_mtime + 1 or src.stat().st_size != dest.stat().st_size:
