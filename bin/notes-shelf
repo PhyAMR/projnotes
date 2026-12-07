@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""notes-shelf: the sources you read on the Boox, kept in ~/notes/_shelf.
+
+  notes-shelf add PDF... [--community SLUG]   put PDFs on the shelf
+  notes-shelf rm PDF...                       take them off (the original stays)
+  notes-shelf list                            what is on the shelf
+  notes-shelf sync                            refresh copies whose original changed,
+                                              drop entries whose original is gone
+
+Only ~/notes syncs to the tablet, and the sources live in ~/Master and ~/code, so
+a shelved PDF is copied to ~/notes/_shelf/<community>/<title-slug>.pdf (the slug
+also names its sheet on the Boox, _boox/sources/<slug>.norg). On btrfs the copy
+is a reflink: it takes no space until one side changes, and nothing done on the
+tablet reaches the original. ~/notes/_shelf/shelf.tsv records each entry for the
+Boox app: shelf path, original, community, reading card, title, date added. The
+shelf is kept out of git (~/notes/.gitignore).
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import notesys as ns  # noqa: E402
+
+SHELF = ns.NOTES / "_shelf"
+TSV = SHELF / "shelf.tsv"
+FIELDS = ["shelf", "original", "community", "card", "title", "added"]
+HEADER = "# " + "\t".join(FIELDS) + "   (written by notes-shelf; read by the Boox app)\n"
+
+
+def load() -> list[dict[str, str]]:
+    """Read shelf.tsv.
+
+    Returns
+    -------
+    list of dict
+        One dict per entry, keyed by ``FIELDS``.
+    """
+    if not TSV.exists():
+        return []
+    rows = []
+    for line in TSV.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            vals = line.split("\t") + [""] * len(FIELDS)
+            rows.append(dict(zip(FIELDS, vals[:len(FIELDS)])))
+    return rows
+
+
+def save(rows: list[dict[str, str]]) -> None:
+    """Write shelf.tsv atomically, sorted by community then title.
+
+    Parameters
+    ----------
+    rows : list of dict
+        The entries.
+    """
+    SHELF.mkdir(parents=True, exist_ok=True)
+    rows = sorted(rows, key=lambda r: (r["community"], r["title"].lower()))
+    tmp = TSV.with_suffix(".tmp")
+    tmp.write_text(HEADER + "".join("\t".join(r[f].replace("\t", " ") for f in FIELDS) + "\n" for r in rows))
+    tmp.replace(TSV)
+
+
+def ignore_in_git() -> None:
+    """Keep the shelf out of the notes repository: the PDFs are copies."""
+    gi = ns.NOTES / ".gitignore"
+    text = gi.read_text() if gi.exists() else ""
+    if not re.search(r"(?m)^/?_shelf/?$", text):
+        gi.write_text(text.rstrip("\n") + "\n# PDFs copied for the Boox (notes-shelf): copies, not notes\n_shelf/\n")
+        print(f"added _shelf/ to {ns.tilde(gi)}")
+
+
+def clone(src: Path, dest: Path) -> None:
+    """Copy a file as a reflink when the filesystem can, else as a plain copy.
+
+    Parameters
+    ----------
+    src : Path
+        The original.
+    dest : Path
+        The copy.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if subprocess.run(["cp", "--reflink=auto", "--preserve=timestamps", str(src), str(dest)]).returncode:
+        shutil.copy2(src, dest)
+
+
+def find_card(pdf: Path) -> Path | None:
+    """Find the reading card whose ``source:`` is this PDF.
+
+    Parameters
+    ----------
+    pdf : Path
+        The original PDF.
+
+    Returns
+    -------
+    Path or None
+        The card, None when no note names it as its source.
+    """
+    want = {str(pdf), ns.tilde(pdf)}
+    for f in sorted(ns.NOTES.rglob("*.norg")):
+        if any(p.startswith(("_", ".")) for p in f.relative_to(ns.NOTES).parts[:-1]):
+            continue
+        src = ns.read_meta(f).get("source", "")
+        if src and (src in want or str(ns.expand(src)) == str(pdf)):
+            return f
+    return None
+
+
+def pdf_title(pdf: Path) -> str:
+    """Read the Title field of a PDF.
+
+    Parameters
+    ----------
+    pdf : Path
+        The PDF.
+
+    Returns
+    -------
+    str
+        Its title, empty when it has none or pdfinfo is missing.
+    """
+    if not shutil.which("pdfinfo"):
+        return ""
+    r = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True, errors="replace")
+    m = re.search(r"(?m)^Title:[ \t]*(.*)$", r.stdout)  # [ \t]: an empty title must not take the next line
+    t = m.group(1).strip() if m else ""
+    return "" if t.lower() in ("", "untitled", "microsoft word") or t.endswith((".dvi", ".tex", ".doc")) else t
+
+
+def title_of(pdf: Path, card: Path | None) -> str:
+    """Pick the title shown on the tablet: the card's, the PDF's, or the file name.
+
+    Parameters
+    ----------
+    pdf : Path
+        The original PDF.
+    card : Path or None
+        Its reading card.
+
+    Returns
+    -------
+    str
+        The title.
+    """
+    if card and ns.read_meta(card).get("title"):
+        return ns.read_meta(card)["title"]
+    stem = re.split(r"\s+--\s+", pdf.stem)[0]  # "Title -- Authors -- ... -- Library" download names
+    return pdf_title(pdf) or re.sub(r"[_\s]+", " ", stem).strip()
+
+
+def add(paths: list[str], community: str | None) -> None:
+    rows = load()
+    coms = ns.communities()
+    for arg in paths:
+        pdf = Path(arg).expanduser().resolve()
+        if not pdf.is_file() or pdf.suffix.lower() != ".pdf":
+            print(f"skip {arg}: not a PDF", file=sys.stderr)
+            continue
+        if pdf.is_relative_to(SHELF):
+            print(f"skip {arg}: already a shelf copy", file=sys.stderr)
+            continue
+        if any(ns.expand(r["original"]) == pdf for r in rows):
+            print(f"already on the shelf: {ns.tilde(pdf)}")
+            continue
+        com = community or (h.slug if (h := ns.community_for(pdf, coms)) else "")
+        if not com:
+            print(f"skip {arg}: no community owns it; pass --community SLUG", file=sys.stderr)
+            continue
+        card = find_card(pdf)
+        title = title_of(pdf, card)
+        dest = ns.unique(SHELF / com / f"{ns.slugify(title, words=8)}.pdf")  # also the id of its sheet on the Boox
+        clone(pdf, dest)
+        rows.append(dict(shelf=str(dest.relative_to(ns.NOTES)), original=ns.tilde(pdf), community=com,
+                         card=str(card.relative_to(ns.NOTES)) if card else "", title=title, added=ns.today()))
+        print(f"{com:<14} {ns.tilde(dest)}" + (f"   (card: {ns.tilde(card)})" if card else ""))
+    save(rows)
+    ignore_in_git()
+
+
+def rm(paths: list[str]) -> None:
+    rows = load()
+    for arg in paths:
+        p = Path(arg).expanduser().resolve()
+        hit = [r for r in rows if ns.expand(r["original"]) == p or (ns.NOTES / r["shelf"]).resolve() == p]
+        if not hit:
+            print(f"not on the shelf: {arg}", file=sys.stderr)
+            continue
+        for r in hit:
+            (ns.NOTES / r["shelf"]).unlink(missing_ok=True)
+            rows.remove(r)
+            print(f"removed {r['shelf']} (the original stays: {r['original']})")
+    save(rows)
+
+
+def sync() -> None:
+    rows, keep = load(), []
+    for r in rows:
+        src, dest = ns.expand(r["original"]), ns.NOTES / r["shelf"]
+        if not src.exists():
+            dest.unlink(missing_ok=True)
+            print(f"dropped {r['shelf']}: {r['original']} is gone")
+            continue
+        if not dest.exists() or src.stat().st_mtime > dest.stat().st_mtime + 1 or src.stat().st_size != dest.stat().st_size:
+            clone(src, dest)
+            print(f"refreshed {r['shelf']}")
+        card = find_card(src)
+        r["card"] = str(card.relative_to(ns.NOTES)) if card else ""
+        r["title"] = title_of(src, card)
+        keep.append(r)
+    save(keep)
+
+
+def show() -> None:
+    rows = load()
+    if not rows:
+        print("the shelf is empty (notes-shelf add PDF)")
+        return
+    for r in rows:
+        print(f"{r['community']:<14} {r['title'][:60]:<60} {r['original']}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="notes-shelf", description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("add")
+    a.add_argument("pdf", nargs="+")
+    a.add_argument("--community")
+    r = sub.add_parser("rm")
+    r.add_argument("pdf", nargs="+")
+    sub.add_parser("list")
+    sub.add_parser("sync")
+    args = ap.parse_args()
+    if args.cmd == "add":
+        add(args.pdf, args.community)
+    elif args.cmd == "rm":
+        rm(args.pdf)
+    elif args.cmd == "sync":
+        sync()
+    else:
+        show()
+
+
+if __name__ == "__main__":
+    main()
