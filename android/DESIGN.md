@@ -169,8 +169,11 @@ tap), and captures that have waited on the laptop for more than two days.
 visited), open questions and due reviews for each. Renders `~/notes` too: home
 (`index.norg`), communities (index, notes, PDFs, Log), reading cards, inbox (read
 only), and a tag view (a tag's files and its related tags, from the map the laptop
-builds; who set each tag is shown). **You:** choose what to read. **Limits:** only
-shelved sources open in the app; most files a tag points to live on the laptop and are
+builds; who set each tag is shown). **You:** choose what to read. A source whose PDF has
+left the shelf keeps what was written on it: its data stays in `_boox/data/`, its
+questions still come up in Today and Review (marked *not on the shelf*), and the shelf
+lists it under *No longer on the shelf*, opening its sheet. **Limits:** only shelved
+sources open in the reader; most files a tag points to live on the laptop and are
 listed, not opened.
 
 ### 5.3 Reader
@@ -246,14 +249,20 @@ used later as a prompt (in review, in the panel, on the sheet), so text pays off
 and is cheap to get right. The app uses the Boox's own handwriting recognizer, the one
 its keyboard uses (MyScript, run by Onyx's `ksync` app as `KCommonHwrService`), without
 opening the keyboard: a pause in the writing, and a "Reads as" line above the page shows
-the text; Save keeps both the text and the ink. The Before page's three questions are
-read the same way when it is saved. The strokes go to that app on the tablet over a
-binder and the text comes back, so this app still has no network. *Limits:* the
-interface is undocumented (reconstructed from the keyboard's code: `IHWRService` calls 1
-`init` and 6 `batchRecognize`, strokes as a protobuf in a memory file, JSON back), so a
-firmware update can break it; then questions stay ink only, as before. The language is
-fixed to `en_US`, the keyboard's default. A misread question keeps its ink, which is
-what the sheet and the panel show next to the text.
+the text. **A question is kept as text only** (decided 2026-12-07): the ink is not
+saved, so what the recognizer read is checked first. "Correct" opens the read text for
+typing; when nothing could be read, the page says so, nothing is saved, and the question
+can be written again or typed (a second back leaves without saving). Without the
+recognizer a question is typed. The Before page's three questions are read when the page
+is saved and shown on a "Your questions" step to correct, or to leave empty and drop.
+The strokes go to that app on the tablet over a binder and the text comes back, so this
+app still has no network. Questions saved earlier with ink only still show their ink.
+A question that isn't one can be deleted from its answer page ("Delete question", tap
+twice), which Today, the sheet and the highlight card all open. *Limits:* the interface
+is undocumented (reconstructed from the keyboard's code: `IHWRService` calls 1 `init`
+and 6 `batchRecognize`, strokes as a protobuf in a memory file, JSON back), so a firmware
+update can break it; then questions are typed. The language is fixed to `en_US`, the
+keyboard's default.
 
 **Reading the rest of the handwriting: later.** Notes are long, and the recognizer
 above reads lines of text, not maths or drawings. Tested on the Boox's own pen pages, OCRia-nano-1 and
@@ -309,8 +318,10 @@ after sync.
 - **Before** (built 2026-12-07): offered on opening a source that has no Before page,
   once per visit, with Write it, Later and Skip. One pen page with a zone per prompt:
   what kind of text it is, what it is about in one sentence, how it is ordered, and up
-  to three questions you expect it to answer (each zone saved as its own picture, or typed).
-  The questions become open questions marked *before reading*.
+  to three questions you expect it to answer (each zone saved as its own picture, or typed;
+  the questions as text only, see 5.4). The questions become open questions marked
+  *before reading*. Writing the page again merges part by part: a part left empty keeps
+  what was written before (a rewrite used to replace the whole page).
 - **Recall** (later; offered at the end of each outline section, one tap to skip): a
   blank page with the source hidden. Write what you remember (or re-derive the result),
   then **Check** shows the section beside your page. Anything you missed can become a
@@ -353,17 +364,19 @@ choose:
 - `inbox/phone/`: fleeting notes, as today;
 - `_boox/`: the app's own data, readable on the laptop, written only by the Boox.
 
-It never changes a PDF: shelved PDFs are hard links to the originals in `~/Master`.
+It never changes a PDF: shelved PDFs are copies of the originals in `~/Master`, made as
+btrfs reflinks (`cp --reflink`), so they take no extra space until one side changes.
 
 **Layout.**
 
 ```text
-~/notes/_shelf/<community>/<file>.pdf     laptop: hard links to chosen sources
+~/notes/_shelf/<community>/<file>.pdf     laptop: reflink copies of chosen sources
 ~/notes/_shelf/shelf.tsv                  laptop: shelf path, original path, reading card
 ~/notes/_boox/sources/<slug>.norg         Boox: one sheet per source (notes, questions, answers, by page)
 ~/notes/_boox/ink/<slug>/…                Boox: pen strokes per page; PNG of each pen note
 ~/notes/_boox/review.tsv                  Boox: one line per review (question, date, grade)
-~/notes/_boox/state.json                  Boox: where you stopped, pages visited
+~/notes/_boox/state.json                  Boox: the source you read last
+inbox/phone/boox-<time>.md|png            Boox: fleeting notes (the laptop marks them via: boox)
 ```
 
 A sheet is ordinary Norg with a meta block (`type: reading-notes`, `source:`,
@@ -415,7 +428,7 @@ it. Review state stays in `review.tsv`, not in the notes, so the notes don't chu
 ## 10. Laptop changes this implies (outside the app)
 
 - **The shelf:** a command (for example `notes-shelf add <pdf> | rm | list`) and a
-  "put on the tablet" choice in the filing window. It hard-links the PDF into
+  "put on the tablet" choice in the filing window. It copies the PDF (a reflink) into
   `~/notes/_shelf/<community>/` and records it in `shelf.tsv`.
 - **Sheets on the laptop:** reading cards link to their sheet in `_boox/sources/`;
   optionally OCR for pen notes in `_boox/ink/`, marked machine-read.

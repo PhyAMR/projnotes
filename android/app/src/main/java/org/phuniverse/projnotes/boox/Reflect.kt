@@ -27,7 +27,10 @@ import android.widget.ScrollView
  *
  * The pen writes on one surface (so Onyx's fast ink covers all of it); on saving, each
  * stroke goes to the zone it sits in and each zone becomes its own picture. Typing gives
- * one field per prompt.
+ * one field per prompt. The questions are the exception: they are kept as text only, read
+ * by the Boox's recognizer and shown for checking before anything is saved.
+ *
+ * Writing the page again merges part by part: a part left empty keeps what was there.
  */
 class ReflectScreen(a: MainActivity, private val entry: ShelfEntry, private val kind: String,
                     private val page: Int) : Screen(a) {
@@ -54,8 +57,12 @@ class ReflectScreen(a: MainActivity, private val entry: ShelfEntry, private val 
     /** The Boox's recognizer reads the questions written with the pen (not the rest). */
     private var hwr: Hwr? = null
     private var readingNow = false
+    /** Questions as read, shown for checking before saving (key to text); null while writing. */
+    private var checking: LinkedHashMap<String, String>? = null
+    private var zones: Map<Int, List<Stroke>> = emptyMap()
 
     override fun view(): View {
+        checking?.let { return checkView(it) }
         val actions = mutableListOf<View>()
         if (!typing) actions.add(Ui.toggle(a, R.drawable.ic_eraser, if (erasing) "Eraser on" else "Eraser", erasing) {
             erasing = !erasing; a.refresh()
@@ -155,21 +162,64 @@ class ReflectScreen(a: MainActivity, private val entry: ShelfEntry, private val 
         val tops = if (h > 0) zoneTops(h) else emptyList()
         fun zoneOf(s: Stroke): Int { val y = s.bounds().centerY(); return tops.indexOfLast { it <= y }.coerceAtLeast(0) }
         val byZone = if (iv != null && h > 0) strokes.groupBy { zoneOf(it) } else emptyMap()
-        // questions written with the pen are read first, one after the other
-        val toRead = if (!before || !Hwr.available(a)) emptyList() else prompts.withIndex().filter { (i, p) ->
+        // questions written with the pen are read, one after the other, then shown for checking
+        val penQs = if (!before) emptyList() else prompts.withIndex().filter { (i, p) ->
             p.first.startsWith("q") && typed[p.first].isNullOrBlank() && !byZone[i].isNullOrEmpty()
         }
-        if (toRead.isEmpty()) { commit(byZone, emptyMap()); return }
+        if (penQs.isEmpty()) { commit(byZone, emptyMap()); return }
+        zones = byZone
+        val read = HashMap<String, String>()
+        fun check() {
+            readingNow = false
+            a.pen.detach()
+            checking = LinkedHashMap(penQs.associate { (_, p) -> p.first to read[p.first].orEmpty() })
+            a.refresh()
+        }
+        if (!Hwr.available(a)) { check(); return }
         readingNow = true
         a.toast("Reading your questions…")
         val r = hwr ?: Hwr(a).also { hwr = it }
-        val read = HashMap<String, String>()
         fun next(k: Int) {
-            if (k == toRead.size) { readingNow = false; commit(byZone, read); return }
-            val (i, p) = toRead[k]
+            if (k == penQs.size) { check(); return }
+            val (i, p) = penQs[k]
             r.recognize(byZone.getValue(i)) { t -> if (t != null) read[p.first] = t; next(k + 1) }
         }
         next(0)
+    }
+
+    /** The questions as read: correct them, or leave one empty to drop it; only this text is kept. */
+    private fun checkView(qs: LinkedHashMap<String, String>): View {
+        val top = Ui.topBar(a, "Your questions", entry.title, { a.onBackPressed() },
+            Ui.btn(a, "Save", primary = true, small = true) { commit(zones, qs) })
+        val col = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Ui.dp(a, 20f)
+            setPadding(p, Ui.dp(a, 10f), p, p)
+        }
+        col.addView(Ui.meta(a, "Questions are kept as text, not handwriting. Correct what was read; " +
+            "leave one empty to drop it. Back returns to the page.", 12.5f))
+        for ((n, key) in qs.keys.withIndex()) {
+            col.addView(Ui.label(a, "Question ${n + 1}").apply { setPadding(0, Ui.dp(a, 16f), 0, Ui.dp(a, 4f)) })
+            col.addView(EditText(a).apply {
+                setText(qs[key])
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+                typeface = Type.serif
+                setTextColor(Ui.INK)
+                setHintTextColor(Ui.INK)
+                if (qs[key].isNullOrBlank()) hint = if (Hwr.available(a)) "Could not read it: type it, or leave it empty"
+                    else "The handwriting reader is not available: type it"
+                gravity = Gravity.TOP or Gravity.START
+                minLines = 2
+                background = null
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, af: Int) {}
+                    override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                    override fun afterTextChanged(s: Editable?) { qs[key] = s?.toString() ?: "" }
+                })
+            })
+            col.addView(Ui.rule(a))
+        }
+        return Ui.screen(a, top, ScrollView(a).apply { addView(col); a.pen.watchScroll(this) })
     }
 
     private fun commit(byZone: Map<Int, List<Stroke>>, read: Map<String, String>) {
@@ -178,7 +228,9 @@ class ReflectScreen(a: MainActivity, private val entry: ShelfEntry, private val 
         val stamp = Study.stamp()
         val got = LinkedHashMap<String, Content>()
         for ((i, p) in prompts.withIndex()) {
-            val text = typed[p.first].orEmpty().trim().ifEmpty { read[p.first].orEmpty() }
+            val text = typed[p.first].orEmpty().trim().ifEmpty { read[p.first].orEmpty().trim() }
+            // a question is its text: no ink, and none at all when nothing was read or typed
+            if (p.first.startsWith("q")) { if (text.isNotEmpty()) got[p.first] = Content(text, ""); continue }
             val png = byZone[i]?.let { iv?.pngOf(it) }
             var path = ""
             if (png != null) {
@@ -190,13 +242,20 @@ class ReflectScreen(a: MainActivity, private val entry: ShelfEntry, private val 
         if (got.isEmpty()) { a.toast("Nothing written yet"); return }
         a.pen.detach()
         val src = Study.load(tree, entry)
-        val parts = LinkedHashMap(got.filterKeys { !it.startsWith("q") })
+        val parts = got.filterKeys { !it.startsWith("q") }
+        // writing the page again: each part written now replaces its earlier version, a part
+        // left empty keeps it
+        val old = if (before) src.before else src.after
+        val merged = LinkedHashMap<String, Content>()
+        for ((k, _, _) in prompts) (parts[k] ?: old?.parts?.get(k))?.let { merged[k] = it }
+        old?.parts?.forEach { (k, v) -> if (k !in merged) merged[k] = v }
+        val r = Reflection(merged, if (parts.isNotEmpty() || old == null) Study.today() else old.written)
         if (before) {
-            src.before = Reflection(parts, Study.today())
+            src.before = r
             for (q in listOf("q1", "q2", "q3")) got[q]?.let { c ->
                 src.items.add(Item(Study.newId(), "question", page, null, "", "", Study.now(), c, status = "open", origin = "before"))
             }
-        } else src.after = Reflection(parts, Study.today())
+        } else src.after = r
         runCatching { Study.save(tree, src) }.onFailure { a.toast("Could not save: ${it.message}"); return }
         if (before) {
             val n = got.keys.count { it.startsWith("q") }
@@ -206,6 +265,7 @@ class ReflectScreen(a: MainActivity, private val entry: ShelfEntry, private val 
     }
 
     override fun back(): Boolean {
+        if (checking != null) { checking = null; a.refresh(); return true }      // back to the page
         if (strokes.isEmpty() && typed.values.all { it.isBlank() }) return false
         save()
         return true

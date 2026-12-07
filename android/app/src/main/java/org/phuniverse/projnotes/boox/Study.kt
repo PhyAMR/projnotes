@@ -10,9 +10,13 @@ import java.util.Locale
 import java.util.TreeSet
 import kotlin.random.Random
 
-/** One source on the shelf (a line of `_shelf/shelf.tsv`, written by `notes-shelf` on the laptop). */
+/**
+ * One source: a line of `_shelf/shelf.tsv` (written by `notes-shelf` on the laptop), or, when
+ * its PDF has left the shelf, what its data file remembers ([onShelf] false: its questions
+ * still come up for review, only the PDF can't be opened).
+ */
 data class ShelfEntry(val shelf: String, val original: String, val community: String, val card: String,
-                      val title: String, val added: String) {
+                      val title: String, val added: String, val onShelf: Boolean = true) {
     /** The id of its sheet: the shelf file name without `.pdf`. */
     val slug get() = Tree.name(shelf).removeSuffix(".pdf")
 }
@@ -181,7 +185,38 @@ object Study {
         return s
     }
 
-    fun all(tree: Tree): List<Source> = Shelf.load(tree).map { load(tree, it) }
+    /**
+     * Every source with something written on it or on the shelf: the shelf's, then those
+     * whose PDF has left the shelf but whose data is still in `_boox/data/`.
+     */
+    fun all(tree: Tree): List<Source> {
+        val shelf = Shelf.load(tree)
+        val on = shelf.map { it.slug }.toSet()
+        val gone = tree.list("$DIR/data").filter { it.name.endsWith(".json") }
+            .mapNotNull { f -> f.name.removeSuffix(".json").takeIf { it !in on }?.let { offShelf(tree, it) } }
+        return (shelf + gone).map { load(tree, it) }
+    }
+
+    /** A source no longer on the shelf, rebuilt from what its data file remembers. */
+    private fun offShelf(tree: Tree, slug: String): ShelfEntry? {
+        val o = tree.readText(dataPath(slug))?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        val com = o.optString("community")
+        // the slug is the data file's name, whatever the shelf path was
+        val shelf = Tree.join(Tree.parent(o.optString("shelf")).ifBlank { "_shelf/$com" }, "$slug.pdf")
+        return ShelfEntry(shelf, o.optString("original"), com, o.optString("card"),
+            o.optString("title").ifBlank { slug }, "", onShelf = false)
+    }
+
+    /** Delete a note or question, and the pictures that were only its own. */
+    fun deleteItem(tree: Tree, e: ShelfEntry, id: String): Boolean {
+        val s = load(tree, e)
+        val it = s.items.firstOrNull { i -> i.id == id } ?: return false
+        s.items.remove(it)
+        save(tree, s)
+        listOfNotNull(it.body.ink, it.passageImg, it.answer?.ink).filter { p -> p.isNotBlank() }
+            .forEach { p -> runCatching { tree.delete(p) } }
+        return true
+    }
 
     /** Save a source: its data (JSON, for the app) and its sheet (Norg, for you and the laptop). */
     fun save(tree: Tree, s: Source) {

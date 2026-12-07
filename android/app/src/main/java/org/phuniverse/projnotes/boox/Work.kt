@@ -40,15 +40,16 @@ object Capture {
     }.onFailure { a.toast("Could not save: ${it.message}") }.getOrNull()
 
     /**
-     * A fleeting note for the laptop's inbox: typed text as `inbox/phone/<time>.md`, a pen
-     * page as `inbox/phone/<time>.png`. Written under a hidden name and renamed, so the
+     * A fleeting note for the laptop's inbox: typed text as `inbox/phone/boox-<time>.md`, a pen
+     * page as `inbox/phone/boox-<time>.png`. Written under a hidden name and renamed, so the
      * laptop never picks up half a file.
      */
     fun save(a: MainActivity, r: PenPadScreen.Result): Boolean = runCatching {
         val t = a.tree!!
         val stamp = Study.stamp()
-        if (r.text.isNotBlank()) t.writeText("inbox/phone/$stamp.md", r.text.trim() + "\n", atomic = true)
-        r.png?.let { t.write("inbox/phone/$stamp.png", it, atomic = true) }
+        // boox-…: the laptop marks these `via: boox` and titles pen pages by their time
+        if (r.text.isNotBlank()) t.writeText("inbox/phone/boox-$stamp.md", r.text.trim() + "\n", atomic = true)
+        r.png?.let { t.write("inbox/phone/boox-$stamp.png", it, atomic = true) }
         a.toast("Sent to the laptop's inbox with the next sync")
         true
     }.onFailure { a.toast("Could not save: ${it.message}") }.getOrDefault(false)
@@ -58,6 +59,10 @@ object Capture {
  * A page to write on: pen by default, typing one tap away. Above it, what you are writing
  * about (the passage, or the question you answer) and a one-line prompt. Back keeps what you
  * wrote; the bin throws it away (tap twice).
+ *
+ * A question is kept as text only: the Boox's recognizer reads the handwriting, you can
+ * correct what it read, and the ink is not saved. Notes, answers and fleeting notes keep
+ * their ink.
  */
 class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: String,
                    private val context: Context?, private val onSave: (Result) -> Boolean) : Screen(a) {
@@ -67,23 +72,29 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
 
     private var strokes: List<Stroke> = emptyList()
     private var typed = ""
-    private var typing = false
+    private val question = mode == Mode.QUESTION
+    /**
+     * Questions are short and kept as text: the Boox's own recognizer (the keyboard's) reads
+     * them as you write, and the line above the page shows the text. Without the recognizer
+     * a question is typed. Notes are not read here: they wait for the laptop's OCR.
+     */
+    private val reading = question && Hwr.available(a)
+    private var typing = question && !reading
     private var erasing = false
     private var discardArmed = false
+    private var deleteArmed = false
     private var ink: InkView? = null
     private var waited = false
 
-    /**
-     * Questions are short, so the Boox's own recognizer (the keyboard's) reads them as you
-     * write: a pause in the writing, and the line above the page shows the text. The
-     * question keeps both the text and the ink. Notes are not read here: they wait for the
-     * laptop's layout-aware OCR (DESIGN.md 5.4).
-     */
-    private val reading = mode == Mode.QUESTION && Hwr.available(a)
+    /** Set to offer "Delete question" (answering a question): true when it was deleted. */
+    var onDelete: (() -> Boolean)? = null
+
     private var hwr: Hwr? = null
     private var read: String? = null
     private var readOf: List<Stroke>? = null
     private var readsView: TextView? = null
+    /** The handwriting could not be read: say so on the page, offer typing; a second back leaves. */
+    private var unread = false
     private var saving = false
     private val readLater = Runnable { readNow {} }
 
@@ -104,7 +115,11 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
             setBackgroundColor(Ui.PAPER)
             setTextColor(Ui.INK)
             setHintTextColor(Ui.INK)
-            hint = "Type here"
+            hint = when {
+                question && !reading -> "Type your question (the Boox's handwriting reader is not available here)"
+                question -> "Type or correct your question"
+                else -> "Type here"
+            }
             val p = Ui.dp(a, 20f)
             setPadding(p, p, p, p)
             addTextChangedListener(object : TextWatcher {
@@ -127,8 +142,14 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
             Ui.icon(a, R.drawable.ic_trash, if (discardArmed) "Tap again to discard" else "Discard") {
                 if (discardArmed) a.pop() else { discardArmed = true; a.toast("Tap the bin again to throw this away") }
             }))
+        onDelete?.let { del ->
+            actions.add(Ui.btn(a, if (deleteArmed) "Delete?" else "Delete question", quiet = true, small = true) {
+                if (!deleteArmed) { deleteArmed = true; a.toast("Tap again to delete the question itself"); a.refresh() }
+                else { a.pen.detach(); if (del()) { a.toast("Question deleted"); a.pop() } }
+            }.apply { layoutParams = gapRight() })
+        }
         if (mode == Mode.ANSWER) actions.add(Ui.btn(a, "Not in text", quiet = true, small = true) { save(true) }
-            .apply { (layoutParams as? LinearLayout.LayoutParams)?.rightMargin = Ui.dp(a, 6f) })
+            .apply { layoutParams = gapRight() })
         actions.add(Ui.btn(a, "Save", primary = true, small = true) { save(false) })
         val kicker = when (mode) { Mode.NOTE -> "Note"; Mode.QUESTION -> "Question"; Mode.ANSWER -> "Answer"; Mode.FLEETING -> "To the laptop's inbox" }
         val top = Ui.topBar(a, header, kicker, { a.onBackPressed() }, *actions.toTypedArray())
@@ -157,10 +178,17 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
                 val p = Ui.dp(a, 20f)
                 setPadding(p, Ui.dp(a, 10f), p, Ui.dp(a, 10f))
             }
-            line.addView(Ui.label(a, "Reads as").apply { setPadding(0, 0, Ui.dp(a, 12f), 0) })
+            line.addView(Ui.label(a, if (unread) "Not read" else "Reads as").apply { setPadding(0, 0, Ui.dp(a, 12f), 0) })
             val t = Ui.text(a, readsText(), 19f)
             line.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             readsView = t
+            // what the recognizer read is what is kept: correct it with the keyboard
+            line.addView(Ui.btn(a, if (unread) "Type it" else "Correct", quiet = true, small = true) {
+                a.pen.release()
+                if (typed.isBlank()) typed = (if (readOf === strokes) read else null).orEmpty()
+                typing = true
+                a.refresh()
+            })
             col.addView(line)
             col.addView(Ui.rule(a))
         }
@@ -177,8 +205,9 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
     private fun hasContent() = strokes.isNotEmpty() || typed.isNotBlank()
 
     private fun readsText(): String = when {
-        strokes.isEmpty() -> "write your question below"
-        readOf === strokes -> read ?: "(could not read it: the ink is kept)"
+        unread -> "could not read the handwriting: write it again, or type it"
+        strokes.isEmpty() -> "write your question below; only this text is kept"
+        readOf === strokes -> read ?: "(nothing read yet: write more clearly, or type it)"
         else -> "…"
     }
 
@@ -190,7 +219,7 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
         if (h == null || snap.isEmpty()) { readsView?.let { a.pen.release(); it.text = readsText() }; then(null); return }
         if (readOf === snap) { then(read); return }
         h.recognize(snap) { text ->
-            if (snap === strokes) { read = text; readOf = snap }
+            if (snap === strokes) { read = text; readOf = snap; if (text != null) unread = false }
             readsView?.let { v ->
                 // after a stroke the panel stays in the pen's fast mode; hand it back first
                 a.pen.release()
@@ -206,30 +235,45 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
         if (!waited && ink?.external == true) { waited = true; a.main.postDelayed({ save(notHere) }, 400); return }
         waited = false
         if (!notHere && !hasContent()) { a.toast("Nothing written yet"); return }
-        if (reading && !notHere && typed.isBlank() && strokes.isNotEmpty() && readOf !== strokes) {
-            saving = true
-            a.toast("Reading your handwriting…")
-            readNow { saving = false; finish(notHere) }
-            return
+        if (question && !typing && typed.isBlank()) {
+            // a question is its text: read the ink first, and keep nothing if nothing was read
+            if (readOf !== strokes) {
+                saving = true
+                a.toast("Reading your handwriting…")
+                readNow { saving = false; save(notHere) }
+                return
+            }
+            if (read.isNullOrBlank()) {
+                unread = true
+                a.toast("Could not read the handwriting. Nothing saved: write it again, or type it")
+                a.refresh()
+                return
+            }
         }
         finish(notHere)
     }
 
     private fun finish(notHere: Boolean) {
-        val png = if (strokes.isNotEmpty()) ink?.png() else null
-        val text = typed.ifBlank { if (reading && readOf === strokes) read.orEmpty() else "" }
+        val png = if (!question && strokes.isNotEmpty()) ink?.png() else null      // questions keep no ink
+        val text = typed.ifBlank { if (question && readOf === strokes) read.orEmpty() else "" }.trim()
+        if (question && text.isBlank()) { a.toast("Nothing to save yet"); return }
         a.pen.detach()
         if (onSave(Result(text, png, notHere))) {
-            if (reading && typed.isBlank() && text.isNotBlank()) a.toast("Saved as “$text”")
+            if (question) a.toast("Saved: “$text”")
             a.pop()
         }
     }
 
     override fun back(): Boolean {
         if (!hasContent()) return false
+        if (unread) return false            // asked once already: leave without saving
         save(false)
         return true
     }
+
+    /** Space between two buttons in the top bar. */
+    private fun gapRight() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        .apply { rightMargin = Ui.dp(a, 6f) }
 
     override fun pause() { a.main.removeCallbacks(readLater); a.pen.detach() }
 
@@ -253,6 +297,9 @@ fun answer(a: MainActivity, entry: ShelfEntry, q: Item, after: () -> Unit = {}) 
         Study.save(tree, src)
         after()
         true
+    }.apply {
+        // a question that isn't one ("No more questions") can go
+        onDelete = { a.tree?.let { Study.deleteItem(it, entry, q.id) } == true }
     })
 }
 
@@ -328,7 +375,7 @@ class SheetScreen(a: MainActivity, private val entry: ShelfEntry, private val go
         val it = src.items.firstOrNull { i -> i.id == target.removePrefix("item:") } ?: return
         if (it.isOpen) { answer(a, entry, it); return }
         val go = goPage
-        if (go != null) { a.pop(); go(it.page) } else a.push(PdfScreen(a, entry, it.page))
+        if (go != null) { a.pop(); go(it.page) } else openSource(a, entry, it.page)
     }
 }
 
@@ -345,7 +392,7 @@ class QuestionsScreen(a: MainActivity, private val only: Set<String>? = null, pr
         note?.let { doc.italic(it); doc.gap() }
         if (open.isEmpty()) doc.italic(if (only != null) "All answered. Back to continue." else "Every question has an answer.")
         for ((s, q) in open) {
-            doc.row(gist(q.body, "question"), "${s.entry.title} · p. ${q.page + 1}", "q:${q.id}")
+            doc.row(gist(q.body, "question"), whereFrom(s, q), "q:${q.id}")
             if (q.body.ink.isNotBlank()) doc.image(loadBitmap(tree, q.body.ink, doc.width), "question", maxH)
         }
     }
@@ -380,7 +427,7 @@ class ReviewScreen(a: MainActivity) : Screen(a) {
             setPadding(p, Ui.dp(a, 14f), p, 0)
         }
         val maxH = a.resources.displayMetrics.heightPixels / 5
-        col.addView(Ui.label(a, "${s.entry.title} · p. ${q.page + 1}"))
+        col.addView(Ui.label(a, whereFrom(s, q)))
         col.addView(contentView(a, q.body, 24f, maxH).apply { setPadding(0, Ui.dp(a, 6f), 0, Ui.dp(a, 10f)) })
         val bottom: View
         if (!shown) {
@@ -419,8 +466,9 @@ class ReviewScreen(a: MainActivity) : Screen(a) {
                 grade(listOf(Review.MISSED, Review.PARTLY, Review.RECALLED)[i])
             }, 20f, 10f)
         }
-        val open = Ui.icon(a, R.drawable.ic_open, "Open the page") { a.push(PdfScreen(a, s.entry, q.page)) }
-        return Ui.screen(a, Ui.topBar(a, "${firstGrade.size + 1} of $total", "Review", { a.onBackPressed() }, open), col, bottom)
+        // reviewing needs no PDF; opening the page does
+        val open = if (s.entry.onShelf) listOf(Ui.icon(a, R.drawable.ic_open, "Open the page") { openSource(a, s.entry, q.page) }) else emptyList()
+        return Ui.screen(a, Ui.topBar(a, "${firstGrade.size + 1} of $total", "Review", { a.onBackPressed() }, *open.toTypedArray()), col, bottom)
     }
 
     private fun grade(g: String) {
