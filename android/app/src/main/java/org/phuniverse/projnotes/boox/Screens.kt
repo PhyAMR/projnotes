@@ -38,7 +38,7 @@ class PickScreen(a: MainActivity) : Screen(a) {
         addView(Ui.label(a, "Notes · Boox"))
         addView(Ui.text(a, "Choose the notes folder", 30f, Type.serifBold).apply { setPadding(0, Ui.dp(a, 6f), 0, Ui.dp(a, 10f)) })
         addView(Ui.text(a, "The folder Syncthing keeps in step with ~/notes on the laptop (Internal storage › notes). " +
-            "The app reads everything in it and writes only to inbox/phone and _boox.", 19f))
+            "The Boox gets only its PDFs there; the app writes its notes next to them, in _boox and in inbox/phone.", 19f))
         addView(space(a, 24f))
         addView(Ui.btn(a, "Choose the folder", primary = true) { a.pickFolder() })
     }
@@ -91,45 +91,18 @@ abstract class DocScreen(a: MainActivity) : Screen(a) {
 }
 
 /**
- * Follow a link. Norg targets: `:path:` (a note, relative to [from]'s folder, `$/` from the
- * root), `/ path` (a file: shelved PDFs open in the reader), `* heading`, web addresses.
- * Generated pages use `note:` and `pdf:` targets.
+ * Follow a link. The Boox has only its PDFs: `pdf:` opens one in the reader, `* heading`
+ * moves within the page; notes and other files are on the laptop.
  */
-fun openLink(a: MainActivity, target: String, from: String?, here: DocScreen? = null) {
+fun openLink(a: MainActivity, target: String, @Suppress("UNUSED_PARAMETER") from: String?, here: DocScreen? = null) {
     val tree = a.tree ?: return
-    val dir = from?.let { Tree.parent(it) } ?: ""
     when {
-        target.startsWith("note:") -> a.push(NoteScreen(a, target.removePrefix("note:")))
         target.startsWith("pdf:") -> Shelf.load(tree).firstOrNull { it.slug == target.removePrefix("pdf:") }
             ?.let { openSource(a, it) }
-        target.startsWith(":") -> {
-            val inner = target.removePrefix(":")
-            val path = inner.substringBefore(':')
-            val heading = inner.substringAfter(':', "").trimStart('*', '#', ' ')
-            val rel = when {
-                path.startsWith("$/") -> path.removePrefix("$/")
-                path.startsWith("~/notes/") -> path.removePrefix("~/notes/")
-                else -> Tree.join(dir, path)
-            }
-            val file = Tree.normalize(if (rel.endsWith(".norg")) rel else "$rel.norg")
-            if (tree.exists(file)) a.push(NoteScreen(a, file, heading)) else a.toast("Not in the notes folder: $file")
-        }
-        target.startsWith("/ ") || target.startsWith("/") -> {
-            val p = target.removePrefix("/").trim()
-            val shelved = Shelf.load(tree).firstOrNull {
-                it.original == p || it.original.substringAfterLast('/') == p.substringAfterLast('/') && p.endsWith(".pdf")
-            }
-            when {
-                shelved != null -> openSource(a, shelved)
-                p.startsWith("~/notes/") && p.endsWith(".norg") -> a.push(NoteScreen(a, p.removePrefix("~/notes/")))
-                !p.startsWith("~") && !p.startsWith("/") && tree.exists(Tree.normalize(Tree.join(dir, p))) &&
-                    p.endsWith(".norg") -> a.push(NoteScreen(a, Tree.normalize(Tree.join(dir, p))))
-                p.endsWith(".pdf") -> a.toast("On the laptop only. To read it here: notes-shelf add $p")
-                else -> a.toast("On the laptop only: $p")
-            }
-        }
         target.startsWith("*") || target.startsWith("#") -> here?.goToHeading(target.trimStart('*', '#', ' '))
         target.startsWith("http") -> a.toast("Web link (this app has no network): $target")
+        target.startsWith("note:") || target.startsWith(":") || target.startsWith("/") ->
+            a.toast("On the laptop: ${target.removePrefix("note:").trim(':', '/', ' ')}")
         else -> a.toast(target)
     }
 }
@@ -148,7 +121,7 @@ fun openSource(a: MainActivity, e: ShelfEntry, page: Int = -1) {
 fun whereFrom(s: Source, q: Item): String = "${s.entry.title} · " +
     (if (q.origin == "before") "before reading" else "p. ${q.page + 1}") + if (s.entry.onShelf) "" else " · not on the shelf"
 
-/** What to do now: review, unanswered questions, where you stopped, what waits on the laptop. */
+/** What to do now: review, unanswered questions, where you stopped. */
 class TodayScreen(a: MainActivity) : Screen(a) {
     override fun view(): View {
         val sources = Study.all(tree)
@@ -158,8 +131,7 @@ class TodayScreen(a: MainActivity) : Screen(a) {
         // where you stopped: only a source still on the shelf; when state.json names one that
         // left, the shelved source written to last
         val last = Study.lastSource(tree).let { slug -> sources.firstOrNull { it.slug == slug && it.entry.onShelf } }
-            ?: sources.filter { it.entry.onShelf && it.visited.isNotEmpty() }.maxByOrNull { tree.modified(Study.dataPath(it.slug)) }
-        val inbox = Inbox.items(tree)
+            ?: sources.filter { it.entry.onShelf && it.visited.isNotEmpty() }.maxByOrNull { tree.modified(Study.dataPath(it.entry)) }
         val col = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
 
         val next = review.nextDue(sources)
@@ -186,11 +158,6 @@ class TodayScreen(a: MainActivity) : Screen(a) {
             answer(a, s.entry, q)
         })
         if (open.size > 2) col.addView(Ui.row(a, "All ${open.size} questions", null, null) { a.push(QuestionsScreen(a)) })
-
-        val oldest = inbox.maxOfOrNull { it.ageDays } ?: 0
-        col.addView(Ui.h2row(a, "On the laptop", "${inbox.size} waiting"))
-        col.addView(Ui.row(a, "Inbox", if (inbox.isEmpty()) "nothing waits" else "oldest $oldest days" +
-            if (oldest > 2) ": file them (notes-file)" else "", null) { a.push(InboxScreen(a)) })
 
         val (wrong, recalled) = review.calibration()
         if (recalled >= 5) col.addView(Ui.text(a, "Your grading, last four weeks: of $recalled times you marked a question " +
@@ -220,8 +187,9 @@ class ShelfScreen(a: MainActivity) : DocScreen(a) {
             return
         }
         val dueIds = review.due(sources).map { it.second.id }.toSet()
-        for ((com, list) in sources.filter { it.entry.onShelf }.groupBy { it.entry.community }) {
-            doc.label(com)
+        // by project, under the title the laptop gives it ("PMLS: Physical Models of Living Systems")
+        for ((group, list) in sources.filter { it.entry.onShelf }.groupBy { it.entry.group }) {
+            doc.label(group)
             for (s in list) {
                 val bits = mutableListOf("p. ${s.lastPage + 1}" + if (s.pages > 0) " of ${s.pages}" else "")
                 if (s.highlights.isNotEmpty()) bits.add(plural(s.highlights.size, "highlight"))
@@ -237,7 +205,7 @@ class ShelfScreen(a: MainActivity) : DocScreen(a) {
         val gone = sources.filter { !it.entry.onShelf && (it.items.isNotEmpty() || it.highlights.isNotEmpty()) }
         if (gone.isNotEmpty()) {
             doc.label("No longer on the shelf")
-            for (s in gone) doc.row(s.entry.title, "${s.entry.community} · ${plural(s.questions.size, "question")}" +
+            for (s in gone) doc.row(s.entry.title, "${s.entry.group} · ${plural(s.questions.size, "question")}" +
                 (if (s.open.isNotEmpty()) ", ${s.open.size} open" else "") + " · its sheet", "sheet:${s.slug}")
         }
     }
@@ -246,85 +214,6 @@ class ShelfScreen(a: MainActivity) : DocScreen(a) {
         if (!target.startsWith("sheet:")) return super.link(target)
         Study.all(tree).firstOrNull { it.slug == target.removePrefix("sheet:") }?.let { a.push(SheetScreen(a, it.entry)) }
     }
-}
-
-/** A note from the notes folder, rendered; a community page also lists its notes and shelf. */
-class NoteScreen(a: MainActivity, val path: String, private val heading: String = "", tab: Boolean = false) : DocScreen(a) {
-    private val text = tree.readText(path) ?: ""
-    private val meta = Norg.parse(text).meta
-    override val title = if (path == "index.norg") "Notes" else meta["title"]?.takeIf { it.isNotBlank() } ?: Tree.name(path)
-    override val kicker = if (path == "index.norg") "Home" else meta["type"] ?: "note"
-    override val tabKey: String? = if (tab) "notes" else null
-    private var first = true
-
-    override fun build(doc: Doc) {
-        val dir = Tree.parent(path)
-        Norg.render(text, doc) { p -> loadBitmap(tree, Tree.normalize(Tree.join(dir, p)), doc.width) }
-        if (meta["type"] == "community" && Tree.name(path) == "index.norg") {
-            val slug = Tree.name(dir)
-            val shelf = Shelf.load(tree).filter { it.community == slug }
-            if (shelf.isNotEmpty()) {
-                doc.heading(2, "On the shelf")
-                for (e in shelf) doc.row(e.title, "open in the reader", "pdf:${e.slug}")
-            }
-            val notes = (tree.list(dir) + tree.list(Tree.join(dir, "readings")))
-                .filter { !it.isDir && it.name.endsWith(".norg") && it.path != path }
-            if (notes.isNotEmpty()) {
-                doc.heading(2, "Notes in this community")
-                for (n in notes) {
-                    val m = Norg.parse(tree.readText(n.path) ?: "").meta
-                    doc.row(m["title"] ?: n.name, listOfNotNull(m["type"], m["updated"]?.let { "updated $it" }).joinToString(" · "), "note:${n.path}")
-                }
-            }
-        }
-        if (path == "index.norg") {
-            // notes that live outside every community (the home page lists only communities)
-            val loose = tree.list("").filter { !it.isDir && it.name.endsWith(".norg") && it.name != "index.norg" }
-            if (loose.isNotEmpty()) {
-                doc.heading(2, "Notes outside communities")
-                for (n in loose) {
-                    val m = Norg.parse(tree.readText(n.path) ?: "").meta
-                    doc.row(m["title"] ?: n.name, Norg.list(m["categories"]).joinToString(" ") { "#$it" }.ifBlank { null }, "note:${n.path}")
-                }
-            }
-        }
-        if (first && heading.isNotBlank()) {
-            first = false
-            doc.headings.firstOrNull { it.first.equals(heading, true) }?.let { (_, off) -> pv?.post { pv?.showOffset(off) } }
-        }
-    }
-
-    override fun link(target: String) = openLink(a, target, path, this)
-}
-
-/** What waits to be filed on the laptop: inbox notes and phone captures not converted yet. */
-object Inbox {
-    data class Entry(val path: String, val title: String, val ageDays: Long, val note: Boolean)
-
-    fun items(tree: Tree): List<Entry> {
-        val now = System.currentTimeMillis()
-        val notes = tree.list("inbox").filter { !it.isDir && it.name.endsWith(".norg") }.map {
-            Entry(it.path, Norg.parse(tree.readText(it.path) ?: "").meta["title"] ?: it.name, (now - it.modified) / 86_400_000, true)
-        }
-        val phone = tree.list("inbox/phone").filter { !it.isDir }.map { Entry(it.path, it.name, (now - it.modified) / 86_400_000, false) }
-        return (notes + phone).sortedByDescending { it.ageDays }
-    }
-}
-
-class InboxScreen(a: MainActivity) : DocScreen(a) {
-    override val title = "Inbox"
-    override val kicker = "Waiting on the laptop"
-
-    override fun build(doc: Doc) {
-        val items = Inbox.items(tree)
-        doc.italic("Filed on the laptop with notes-file (Super+Alt+I). Read only here.")
-        doc.gap()
-        if (items.isEmpty()) doc.italic("Nothing waits.")
-        for (e in items) doc.row(e.title, "${e.ageDays} days" + if (e.note) "" else " · not converted yet",
-            if (e.note) "note:${e.path}" else "none:")
-    }
-
-    override fun link(target: String) { if (target.startsWith("note:")) super.link(target) }
 }
 
 /** The PDF's table of contents. */

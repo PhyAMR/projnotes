@@ -234,7 +234,7 @@ class ReflectScreen(a: MainActivity, private val entry: ShelfEntry, private val 
             val png = byZone[i]?.let { iv?.pngOf(it) }
             var path = ""
             if (png != null) {
-                path = "${Study.inkDir(entry.slug)}/$kind-${p.first}-$stamp.png"
+                path = "${Study.inkDir(entry)}/$kind-${p.first}-$stamp.png"
                 runCatching { tree.write(path, png) }.onFailure { a.toast("Could not save: ${it.message}"); return }
             }
             if (text.isNotEmpty() || path.isNotEmpty()) got[p.first] = Content(text, path)
@@ -291,7 +291,7 @@ class AfterCheckScreen(a: MainActivity, private val entry: ShelfEntry) : DocScre
             "Something your outline left out or got wrong: ask about it.")) { r ->
             val tree = a.tree!!
             val id = Study.newId()
-            val body = Capture.store(a, Study.inkDir(entry.slug) + "/$id", r) ?: return@PenPadScreen false
+            val body = Capture.store(a, Study.inkDir(entry) + "/$id", r) ?: return@PenPadScreen false
             val fresh = Study.load(tree, entry)
             fresh.items.add(Item(id, "question", (fresh.pages - 1).coerceAtLeast(0), null, "", "", Study.now(), body,
                 status = "open", origin = "after"))
