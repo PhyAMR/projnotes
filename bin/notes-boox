@@ -7,9 +7,9 @@
   notes-boox check                 what doesn't match between the Boox's data and the laptop
 
 Read only: the Boox app writes ~/notes/_boox and inbox/phone, and nothing on the
-laptop writes _boox (so Syncthing never sees two writers). Handwritten questions
-show as "(handwritten)" with the PNG to open; the Boox's own recognizer fills in
-the text of questions written after 2026-12-07. The review schedule is the app's,
+laptop writes _boox (so Syncthing never sees two writers). Questions are the
+text the Boox's recognizer read; the few written before it was in the app show
+as "(handwritten)" with the PNG to open. The review schedule is the app's,
 worked out from _boox/review.tsv the same way.
 """
 from __future__ import annotations

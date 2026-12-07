@@ -432,19 +432,21 @@ def problems() -> list[str]:
     """
     out = []
     coms = {c.slug for c in ns.communities()}
-    for r in shelf():
+    rows = shelf()
+    seen: dict[str, str] = {}
+    for r in rows:
+        s = slug_of(r["shelf"])
+        if s in seen:  # two PDFs would share one sheet and one set of questions
+            out.append(f"shelf: {r['shelf']} and {seen[s]} have the same slug '{s}'")
+        seen[s] = r["shelf"]
         if not (ns.NOTES / r["shelf"]).exists():
-            out.append(f"shelf: {r['shelf']} is listed but missing (notes-shelf sync)")
+            out.append(f"shelf: {r['shelf']} is listed but its copy is missing (notes-shelf sync)")
         if not ns.expand(r["original"]).exists():
             out.append(f"shelf: the original of {r['shelf']} is gone ({r['original']}); "
-                       "notes-shelf sync would drop it and the Boox would stop showing its questions")
+                       "notes-shelf sync looks for it by content, and the Boox keeps the copy meanwhile")
         if r["community"] not in coms:
             out.append(f"shelf: {r['shelf']} is in community '{r['community']}', which doesn't exist")
     for s in sources():
-        if not s.on_shelf:
-            n = len(s.open)
-            out.append(f"boox: {s.slug} is off the shelf but has data"
-                       + (f" ({n} open question{'s' * (n != 1)} the Boox no longer shows)" if n else ""))
         if s.synced and not s.sheet.exists():
             out.append(f"boox: {s.slug} has data but no sheet ({ns.tilde(s.sheet)})")
         for i in s.items:

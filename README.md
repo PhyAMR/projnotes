@@ -184,8 +184,14 @@ reflink: no extra space, and the original is never touched):
 ```bash
 notes-shelf add ~/Master/3sem/PMLS/books/may-1973.pdf   # its community is found from the path
 notes-shelf list
-notes-shelf sync                                        # refresh changed copies, drop missing ones
+notes-shelf sync                                        # refresh changed copies, follow moved originals
 ```
+
+A source keeps its slug (the shelf file name) for good: the Boox files its notes
+and questions under it, so a slug is never reused, even after `rm`. When you move
+or rename an original, `sync` finds it by its content and points the entry and the
+reading card at the new path; when it can't, the entry stays and the Boox keeps
+the copy. Only `rm` takes a source off the shelf, and what you wrote on it stays.
 
 **Build and install** (JDK 17, Android SDK platform 35; no Android Studio):
 
@@ -254,8 +260,9 @@ notes-boox check            # what doesn't match: shelf entries, missing ink, co
 - **Reviews** follow the app's schedule, worked out from `_boox/review.tsv`
   the same way (1, 3, 7, 16, 35, 75 days; known after three days recalled in a
   row), so both sides agree on what is due.
-- Handwritten questions show as *(handwritten)* with the PNG to open; the
-  Boox's recognizer gives the text of questions written since 2026-12-07.
+- Questions are kept as the text the Boox's recognizer read, which you correct
+  before saving; no ink is kept for them. The few written before the recognizer
+  was in the app show as *(handwritten)*, with the PNG to open.
 
 ## Configure
 
