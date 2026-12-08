@@ -26,29 +26,34 @@ ApplicationWindow {
                                    && activeFocusItem.readOnly !== true
     readonly property var loaded: ({})
 
+    // Today, Reading, Search, Map.
     function show(i) {
         page = i
-        if (i === 0) search.focusField()
+        if (i === 2) search.focusField()
         load(i, false)
+    }
+    function openReading(slug, id) {
+        show(1)
+        reading.openAt(slug, id)
     }
     // Each page loads its data the first time it is shown, and again on F5.
     function load(i, again) {
         if (!again && loaded[i]) return
         loaded[i] = true
-        if (i === 1) backend.loadMap()
-        else if (i === 2) backend.loadInbox()
-        else if (i === 3) backend.loadBoox()
+        if (i === 0) { backend.loadBoox(); backend.loadInbox() }
+        else if (i === 1) { backend.loadBoox(); if (reading.slug) backend.loadSource(reading.slug) }
+        else if (i === 3) backend.loadMap()
     }
     function searchFor(text) {
-        show(0)
+        show(2)
         search.setQuery(text)
     }
 
     Component.onCompleted: {
         show(page)
-        backend.loadInbox()   // its count is on the tab
+        backend.loadInbox()   // what waits is on Today's tab
         backend.loadBoox()
-        loaded[2] = loaded[3] = true
+        loaded[0] = loaded[1] = true
     }
 
     Shortcut { sequences: ["Ctrl+1", "Alt+1"]; context: Qt.ApplicationShortcut; onActivated: win.show(0) }
@@ -59,8 +64,8 @@ ApplicationWindow {
     Shortcut { sequence: "2"; enabled: !win.typing; context: Qt.ApplicationShortcut; onActivated: win.show(1) }
     Shortcut { sequence: "3"; enabled: !win.typing; context: Qt.ApplicationShortcut; onActivated: win.show(2) }
     Shortcut { sequence: "4"; enabled: !win.typing; context: Qt.ApplicationShortcut; onActivated: win.show(3) }
-    Shortcut { sequences: ["Ctrl+K", "Ctrl+F"]; context: Qt.ApplicationShortcut; onActivated: win.show(0) }
-    Shortcut { sequence: "/"; enabled: !win.typing; context: Qt.ApplicationShortcut; onActivated: win.show(0) }
+    Shortcut { sequences: ["Ctrl+K", "Ctrl+F"]; context: Qt.ApplicationShortcut; onActivated: win.show(2) }
+    Shortcut { sequence: "/"; enabled: !win.typing; context: Qt.ApplicationShortcut; onActivated: win.show(2) }
     Shortcut { sequences: ["F5", "Ctrl+R"]; context: Qt.ApplicationShortcut; onActivated: win.load(win.page, true) }
     Shortcut { sequence: "F1"; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
     Shortcut { sequence: "?"; enabled: !win.typing; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
@@ -96,14 +101,13 @@ ApplicationWindow {
                         Layout.rightMargin: 18
                     }
                     Repeater {
-                        model: [qsTr("Search"), qsTr("Map"), qsTr("Inbox"), qsTr("Boox")]
+                        model: [qsTr("Today"), qsTr("Reading"), qsTr("Search"), qsTr("Map")]
                         delegate: TabLabel {
                             required property int index
                             required property string modelData
                             text: modelData
                             key: String(index + 1)
-                            count: index === 2 ? (backend.inbox.items ? backend.inbox.items.length : 0)
-                                 : index === 3 ? (backend.boox.open || 0) : 0
+                            count: index === 0 ? (backend.inbox.items ? backend.inbox.items.length : 0) + (backend.boox.due || 0) : 0
                             current: win.page === index
                             onClicked: win.show(index)
                         }
@@ -148,10 +152,10 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 currentIndex: win.page
-                SearchPage { id: search; onShowMap: win.show(1) }
+                TodayPage { onRead: (slug, id) => win.openReading(slug, id) }
+                ReadingPage { id: reading }
+                SearchPage { id: search; onShowMap: win.show(3) }
                 MapPage { onSearchFor: text => win.searchFor(text) }
-                InboxPage {}
-                BooxPage {}
             }
         }
 

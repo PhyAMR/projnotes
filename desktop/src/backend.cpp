@@ -154,7 +154,13 @@ void Backend::askByCommand(const QVariantMap &request, const Json &done) {
         args << "--pdf";
     else if (request.value("kind") == "notes")
         args << "--notes";
-    args << request.value("q").toString();
+    if (request.contains("path"))
+        args << "--path" << request.value("path").toString();
+    for (const auto &file : request.value("exclude").toStringList())
+        args << "--exclude" << file;
+    if (request.contains("hits"))
+        args << "--hits" << QString::number(request.value("hits").toInt());
+    args << "--" << request.value("q").toString();
     runJson("notes-search", args, done);
 }
 
@@ -206,6 +212,15 @@ void Backend::loadMap() {
     });
 }
 
+void Backend::loadSource(const QString &slug) {
+    if (slug.isEmpty())
+        return;
+    runJson("notes-boox", {"source", slug}, [this](const QJsonObject &o) {
+        m_source = o.toVariantMap();
+        emit sourceChanged();
+    });
+}
+
 // One community's own map: its topics, and its files among them.
 void Backend::loadCommunity(const QString &slug) {
     runJson("notes-map", {"--app-json", "--community", slug}, [this](const QJsonObject &o) {
@@ -240,9 +255,117 @@ void Backend::guessCommunity(const QString &path, const QString &text) {
     });
 }
 
+void Backend::suggest(const QString &path) {
+    if (path.isEmpty() || m_suggestions.contains(path))
+        return;
+    runJson("notes-file", {"--suggest", path}, [=, this](const QJsonObject &o) {
+        m_suggestions.insert(path, o.toVariantMap());
+        emit suggestionsChanged();
+    });
+}
+
+// Only the meaning of a long entry matters here, and the words of a short one:
+// the first 400 characters say enough.
+static QString queryOf(const QString &text) {
+    return text.simplified().left(400);
+}
+
+void Backend::findRelated(const QString &key, const QString &text, const QStringList &exclude) {
+    const int sequence = ++m_relatedSequence;
+    m_related = {{"key", key}, {"results", QVariantList()}, {"searching", true}};
+    emit relatedChanged();
+    if (queryOf(text).isEmpty()) {
+        m_related["searching"] = false;
+        emit relatedChanged();
+        return;
+    }
+    ask({{"q", queryOf(text)}, {"n", 6}, {"hits", 1}, {"exclude", exclude}}, [=, this](const QJsonObject &answer) {
+        if (sequence != m_relatedSequence)
+            return;
+        m_related = {{"key", key}, {"results", answer.value("results").toArray().toVariantList()}, {"searching", false}};
+        if (answer.contains("error"))
+            m_related["error"] = answer.value("error").toString();
+        emit relatedChanged();
+    });
+}
+
+void Backend::findPassages(const QString &key, const QString &text, const QString &path) {
+    const int sequence = ++m_passagesSequence;
+    m_passages = {{"key", key}, {"hits", QVariantList()}, {"searching", true}};
+    emit passagesChanged();
+    if (queryOf(text).isEmpty() || path.isEmpty()) {
+        m_passages["searching"] = false;
+        emit passagesChanged();
+        return;
+    }
+    ask({{"q", queryOf(text)}, {"n", 1}, {"hits", 4}, {"path", path}}, [=, this](const QJsonObject &answer) {
+        if (sequence != m_passagesSequence)
+            return;
+        const auto results = answer.value("results").toArray();
+        m_passages = {{"key", key}, {"searching", false},
+                      {"hits", results.isEmpty() ? QVariantList() : results.first().toObject().value("hits").toArray().toVariantList()}};
+        if (answer.contains("error"))
+            m_passages["error"] = answer.value("error").toString();
+        emit passagesChanged();
+    });
+}
+
+void Backend::askQuestion(const QString &slug, const QString &text, int page, const QString &highlight) {
+    QStringList args{"ask"};
+    if (!highlight.isEmpty())
+        args << "--highlight=" + highlight;
+    else if (page > 0)
+        args << "--page=" + QString::number(page);
+    args << "--" << slug << text;
+    run("notes-boox", args, [=, this](const QByteArray &out) {
+        say(tr("Question saved; the Boox takes it in at the next sync"));
+        emit asked(QString::fromUtf8(out).trimmed());
+        loadSource(slug);
+    });
+}
+
+void Backend::answer(const QString &slug, const QString &id, const QString &text) {
+    // "--" and "--option=value": an answer that starts with "-" is still an answer.
+    run("notes-boox", {"answer", "--", slug, id, text}, [=, this](const QByteArray &out) {
+        say(tr("Answer saved in %1").arg(QString::fromUtf8(out).trimmed().section('/', -2)));
+        emit answered(id);
+        loadSource(slug);
+    });
+}
+
+void Backend::makeNote(const QString &slug, const QString &title, const QString &text, const QString &tags, int page,
+                       const QString &quote) {
+    QStringList args{"note", "--title=" + title, "--tags=" + tags};
+    if (page > 0)
+        args << "--page=" + QString::number(page);
+    if (!quote.isEmpty())
+        args << "--quote=" + quote;
+    args << "--" << slug << text;
+    run("notes-boox", args, [=, this](const QByteArray &out) {
+        m_made = QString::fromUtf8(out).trimmed();
+        emit madeChanged();
+        say(tr("Note made: %1").arg(m_made.section('/', -2)));
+    });
+}
+
+void Backend::undoAuto(const QString &path) {
+    run("notes-file", {"--undo", path}, [=, this](const QByteArray &) {
+        say(tr("Back in the inbox: %1").arg(QFileInfo(path).fileName()));
+        loadInbox();
+    });
+}
+
+void Backend::keepAuto(const QString &path) {
+    run("notes-file", {"--ok", path}, [=, this](const QByteArray &) { loadInbox(); });
+}
+
 void Backend::fileItem(const QString &path, const QString &community, const QString &kind, const QString &tags,
-                       const QString &name, bool card) {
+                       const QString &name, bool card, const QString &dest, const QString &append) {
     QStringList args{"--file", path, "--community", community, "--tags", tags};
+    if (!append.isEmpty())
+        args << "--append" << append;
+    else if (!dest.isEmpty())
+        args << "--dest" << dest;
     const bool pdf = path.endsWith(".pdf", Qt::CaseInsensitive);
     if (pdf && !kind.isEmpty())
         args << "--kind" << kind;
@@ -259,6 +382,13 @@ void Backend::fileItem(const QString &path, const QString &community, const QStr
 void Backend::trashItem(const QString &path) {
     run("notes-file", {"--trash", path}, [=, this](const QByteArray &) {
         say(tr("Moved to the Trash: %1").arg(QFileInfo(path).fileName()));
+        loadInbox();
+    });
+}
+
+void Backend::toDocuments(const QString &path) {
+    run("notes-file", {"--documents", path}, [=, this](const QByteArray &out) {
+        say(tr("Moved to %1").arg(QString::fromUtf8(out).trimmed().section('/', -2)));
         loadInbox();
     });
 }

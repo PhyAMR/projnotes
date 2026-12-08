@@ -6,5 +6,7 @@ Type=oneshot
 Nice=10
 # text still being typed on the phone is waited for (up to 15 min)
 ExecStart=%h/.local/bin/notes-phone convert --wait
+# the Boox's free notes are filed by themselves when the guess is clear (folio's Today lists them)
+ExecStart=%h/.local/bin/notes-file --auto
 ExecStart=%h/.local/bin/notes-file --arrived
 TimeoutStartSec=20min

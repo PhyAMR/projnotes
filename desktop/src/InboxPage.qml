@@ -15,6 +15,13 @@ Item {
     readonly property bool isPdf: current !== null && current.kind === "pdf"
     property string guessed: ""
     property bool confirmTrash: false
+    property bool appending: false        // add it to an existing note instead of making a new one
+    // What notes-file --suggest found for the current item (projects, tags, folders, notes it could join).
+    readonly property var sug: current ? (backend.suggestions[current.path] || null) : null
+    readonly property string chosenSlug: community.currentIndex >= 0 ? communities[community.currentIndex].slug : ""
+    // Folders for the chosen project: the usual place first (empty: notes-file decides), then the suggestions.
+    readonly property var folderChoices: [""].concat(sug && sug.folders && sug.folders[chosenSlug] ? sug.folders[chosenSlug] : [])
+    readonly property var noteChoices: sug && sug.notes ? sug.notes : []
 
     function tagList() {
         return tags.text.split(",").map(t => t.trim().toLowerCase()).filter(t => t !== "")
@@ -30,19 +37,37 @@ Item {
     function fill() {
         confirmTrash = false
         guessed = ""
+        appending = false
+        folder.currentIndex = 0
         if (!current) return
+        // From the item itself: isPdf may still hold the previous item's value in this handler.
+        const pdf = current.kind === "pdf"
         tags.text = current.tags.join(", ")
-        name.text = isPdf ? current.file_name : current.title
+        name.text = pdf ? current.file_name : current.title
         kind.currentIndex = Math.max(0, (backend.inbox.pdf_kinds || []).indexOf(current.pdf_kind))
-        card.checked = isPdf && current.pdf_kind === "papers"
+        card.checked = pdf && current.pdf_kind === "papers"
         community.currentIndex = communities.findIndex(c => c.slug === current.guess)
-        if (current.guess === "")
-            backend.guessCommunity(current.path, current.title + " " + current.preview.slice(0, 200))
+        backend.suggest(current.path)
+        applySuggestion()
+    }
+    // Take what the search suggests where nothing was chosen yet: the project, the tags.
+    function applySuggestion() {
+        if (!current || !sug) return
+        const top = (sug.communities || [])[0]
+        if (top && community.currentIndex < 0) {
+            community.currentIndex = communities.findIndex(c => c.slug === top.slug)
+            guessed = top.slug
+        }
+        // Tags only when the guess is sure: plausible wrong tags would slip through unread.
+        if (sug.confident && tagList().length === 0 && (sug.tags || []).length)
+            tags.text = sug.tags.slice(0, 3).join(", ")
     }
     function fileIt() {
         if (!current || problem !== "") return
+        const append = appending && noteChoices.length ? noteChoices[Math.max(0, joinNote.currentIndex)].path : ""
         backend.fileItem(current.path, communities[community.currentIndex].slug, isPdf ? kind.currentText : "",
-                         tagList().join(", "), name.text, card.checked)
+                         tagList().join(", "), name.text, card.checked, append ? "" : folderChoices[folder.currentIndex] || "",
+                         append)
     }
 
     onCurrentChanged: fill()
@@ -54,6 +79,7 @@ Item {
                 page.guessed = slug
             }
         }
+        function onSuggestionsChanged() { page.applySuggestion() }
         function onInboxChanged() {
             if (list.currentIndex >= page.items.length) list.currentIndex = page.items.length - 1
             if (list.currentIndex < 0 && page.items.length) list.currentIndex = 0
@@ -212,9 +238,14 @@ Item {
                     Item { width: 1; visible: page.guessed !== "" }
                     Label {
                         visible: page.guessed !== ""
-                        text: qsTr("guessed from what your notes say about it")
-                        color: theme.muted
+                        text: (page.sug && page.sug.confident ? qsTr("guessed from what your notes say about it")
+                                                               : qsTr("a guess, not sure: check it"))
+                              + (page.sug && page.sug.communities.length > 1
+                                 ? " · " + qsTr("also: %1").arg(page.sug.communities.slice(1, 3).map(c => c.label).join(", ")) : "")
+                        color: page.sug && !page.sug.confident ? theme.accent : theme.muted
                         font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
                     }
 
                     Label { text: qsTr("Kind"); color: theme.muted; visible: page.isPdf }
@@ -267,8 +298,41 @@ Item {
                         }
                     }
 
-                    Label { text: page.isPdf ? qsTr("File name") : qsTr("Title"); color: theme.muted }
-                    TextField { id: name; Layout.fillWidth: true }
+                    Label { text: page.isPdf ? qsTr("File name") : qsTr("Title"); color: theme.muted; visible: !page.appending }
+                    TextField { id: name; Layout.fillWidth: true; visible: !page.appending }
+
+                    // Where it goes: a folder of the project, or (a note) into a note you already have.
+                    Label { text: qsTr("Where"); color: theme.muted }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        RadioButton {
+                            visible: !page.isPdf && page.noteChoices.length > 0
+                            text: qsTr("new note in")
+                            checked: !page.appending
+                            onClicked: page.appending = false
+                        }
+                        ComboBox {
+                            id: folder
+                            visible: !page.appending
+                            Layout.fillWidth: true
+                            model: page.folderChoices.map(f => f === "" ? (page.isPdf ? qsTr("the usual place (sources/%1)").arg(kind.currentText)
+                                                                                     : qsTr("the project's folder"))
+                                                                         : f)
+                        }
+                        RadioButton {
+                            visible: !page.isPdf && page.noteChoices.length > 0
+                            text: qsTr("add to")
+                            checked: page.appending
+                            onClicked: page.appending = true
+                        }
+                        ComboBox {
+                            id: joinNote
+                            visible: page.appending
+                            Layout.fillWidth: true
+                            model: page.noteChoices.map(n => n.title)
+                        }
+                    }
 
                     Item { width: 1; visible: page.isPdf }
                     CheckBox {
@@ -294,6 +358,14 @@ Item {
                         onClicked: page.fileIt()
                     }
                     Button { text: qsTr("Open"); flat: true; onClicked: backend.open(page.current.path) }
+                    Button {
+                        text: qsTr("To Documents")
+                        flat: true
+                        visible: page.isPdf
+                        onClicked: backend.toDocuments(page.current.path)
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Not notes material (a certificate, a form): moved to ~/Documents")
+                    }
                     Button {
                         text: qsTr("Later")
                         flat: true

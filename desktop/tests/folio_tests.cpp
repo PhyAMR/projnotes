@@ -92,6 +92,19 @@ private slots:
         QCOMPARE(backend.error(), QString());
     }
 
+    void loadsOneSourceForReading()
+    {
+        QTemporaryDir dir;
+        script(dir, "notes-boox", R"(if [ "$1" = source ] && [ "$2" = may ]; then
+echo '{"slug":"may","pdf":"/n/may.pdf","items":[{"id":"q1","kind":"question","page":38,"style":"read"}],"strokes":{}}'
+else exit 1; fi)");
+        Backend backend(nullptr, dir.path(), dir.filePath("none.sock"));
+        backend.loadSource("may");
+        QTRY_COMPARE(backend.source().value("slug").toString(), QString("may"));
+        QCOMPARE(backend.source().value("items").toList().first().toMap().value("style").toString(), QString("read"));
+        QCOMPARE(backend.fileUrl("/n/a b.png").toString(), QString("file:///n/a b.png"));
+    }
+
     void saysWhatWentWrong()
     {
         QTemporaryDir dir;
@@ -123,6 +136,43 @@ printf '%s\n' "$@" > '%1/args'; echo /home/me/notes/pmls/sources/papers/x.pdf)")
         QVERIFY(backend.status().startsWith("Filed"));
     }
 
+    void filesIntoAFolderOrANote()
+    {
+        QTemporaryDir dir;
+        script(dir, "notes-file", QString(R"(if [ "$1" = --json ]; then echo '{"items":[]}'; exit; fi
+printf '%s\n' "$@" > '%1/args'; echo /n/pmls/x.norg)").arg(dir.path()));
+        Backend backend(nullptr, dir.path(), dir.filePath("none.sock"));
+        QSignalSpy inbox(&backend, &Backend::inboxChanged);
+        backend.fileItem("/n/inbox/1.norg", "pmls", "", "ecology", "A thought", false, "/n/pmls/sub");
+        QTRY_COMPARE(inbox.count(), 1);
+        auto args = [&] { QFile f(dir.filePath("args")); f.open(QIODevice::ReadOnly); return QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts); };
+        QVERIFY(args().contains("--dest") && args().contains("/n/pmls/sub") && !args().contains("--append"));
+        backend.fileItem("/n/inbox/2.norg", "pmls", "", "ecology", "", false, "/n/pmls/sub", "/n/pmls/card.norg");
+        QTRY_COMPARE(inbox.count(), 2);
+        QVERIFY(args().contains("--append") && !args().contains("--dest"));
+    }
+
+    void suggestsAndUndoes()
+    {
+        QTemporaryDir dir;
+        script(dir, "notes-file", QString(R"(case "$1" in
+--suggest) echo '{"communities":[{"slug":"pmls","label":"PMLS","score":2.3}],"confident":true,"tags":["gene regulation"],"notes":[],"folders":{}}';;
+--json) echo '{"items":[],"auto":[]}';;
+*) printf '%s\n' "$@" > '%1/args';;
+esac)").arg(dir.path()));
+        Backend backend(nullptr, dir.path(), dir.filePath("none.sock"));
+        backend.suggest("/n/inbox/1.norg");
+        QTRY_VERIFY(backend.suggestions().contains("/n/inbox/1.norg"));
+        QCOMPARE(backend.suggestions().value("/n/inbox/1.norg").toMap().value("tags").toList().first().toString(),
+                 QString("gene regulation"));
+        QSignalSpy inbox(&backend, &Backend::inboxChanged);
+        backend.undoAuto("/n/pmls/x.norg");
+        QTRY_COMPARE(inbox.count(), 1);
+        QFile f(dir.filePath("args"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts), QStringList({"--undo", "/n/pmls/x.norg"}));
+    }
+
     void aNoteIsFiledWithItsTitle()
     {
         QTemporaryDir dir;
@@ -137,6 +187,89 @@ printf '%s\n' "$@" > '%1/args'; echo /n/pmls/x.norg)").arg(dir.path()));
         const auto a = QString::fromUtf8(args.readAll()).split('\n', Qt::SkipEmptyParts);
         QVERIFY(a.contains("--title"));
         QVERIFY(!a.contains("--kind") && !a.contains("--card"));
+    }
+
+    // Elsewhere leaves the source's own files out; the source's passages search one file.
+    void searchesElsewhereAndWithinASource()
+    {
+        QTemporaryDir dir;
+        QLocalServer server;
+        const QString path = dir.filePath("search.sock");
+        QVERIFY(server.listen(path));
+        QList<QJsonObject> requests;
+        connect(&server, &QLocalServer::newConnection, this, [&] {
+            QLocalSocket *s = server.nextPendingConnection();
+            auto *buffer = new QByteArray;
+            connect(s, &QLocalSocket::readyRead, s, [&, s, buffer] {
+                *buffer += s->readAll();
+                if (!buffer->endsWith('\n'))
+                    return;
+                requests << QJsonDocument::fromJson(*buffer).object();
+                s->write(R"({"results":[{"path":"/n/b.norg","title":"B","sim":0.5,"hits":[{"page":3,"block":2,"snippet":"s"}]}],"ms":1})" "\n");
+                s->flush();
+                delete buffer;
+            });
+        });
+        Backend backend(nullptr, dir.path(), path);
+        backend.findRelated("q1", "why   are large\necosystems unstable", {"/n/may.pdf", "/n/pmls/boox/may.norg"});
+        QTRY_COMPARE(backend.related().value("results").toList().size(), 1);
+        QCOMPARE(backend.related().value("key").toString(), QString("q1"));
+        QCOMPARE(requests.last().value("q").toString(), QString("why are large ecosystems unstable"));
+        QCOMPARE(requests.last().value("exclude").toArray().size(), 2);
+        QVERIFY(!requests.last().contains("path"));
+
+        backend.findPassages("q1", "why are large ecosystems unstable", "/n/may.pdf");
+        QTRY_COMPARE(backend.passages().value("hits").toList().size(), 1);
+        QCOMPARE(requests.last().value("path").toString(), QString("/n/may.pdf"));
+        QCOMPARE(backend.passages().value("hits").toList().first().toMap().value("page").toInt(), 3);
+    }
+
+    // The command takes the same filters when there is no server.
+    void searchesWithinASourceByCommand()
+    {
+        QTemporaryDir dir;
+        script(dir, "notes-search", QString(R"(printf '%s\n' "$@" > '%1/args'; echo '{"results":[],"ms":1}')").arg(dir.path()));
+        Backend backend(nullptr, dir.path(), dir.filePath("none.sock"));
+        backend.findRelated("n1", "-dashes first", {"/n/a.pdf"});
+        QTRY_VERIFY(!backend.related().value("searching").toBool());
+        QFile f(dir.filePath("args"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const auto a = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+        QVERIFY(a.contains("--exclude") && a.contains("/n/a.pdf"));
+        QCOMPARE(a.mid(a.size() - 2), QStringList({"--", "-dashes first"}));
+    }
+
+    // Answers and notes go to notes-boox, a leading dash kept as text.
+    void answersAndMakesNotes()
+    {
+        QTemporaryDir dir;
+        script(dir, "notes-boox", QString(R"(case "$1" in
+source) echo '{"slug":"may","items":[]}';;
+answer) printf '%s\n' "$@" > '%1/answer'; echo /n/pmls/readings/may.norg;;
+ask) printf '%s\n' "$@" > '%1/ask'; echo 20261208-120000-abc;;
+note) printf '%s\n' "$@" > '%1/note'; echo /n/pmls/mays-bound.norg;;
+esac)").arg(dir.path()));
+        Backend backend(nullptr, dir.path(), dir.filePath("none.sock"));
+        QSignalSpy answered(&backend, &Backend::answered);
+        backend.answer("may", "q1", "-it depends on the connectance");
+        QTRY_COMPARE(answered.count(), 1);
+        QTRY_COMPARE(backend.source().value("slug").toString(), QString("may"));   // reloaded
+        auto read = [&](const char *name) { QFile f(dir.filePath(name)); f.open(QIODevice::ReadOnly); return QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts); };
+        QCOMPARE(read("answer"), QStringList({"answer", "--", "may", "q1", "-it depends on the connectance"}));
+
+        QSignalSpy asked(&backend, &Backend::asked);
+        backend.askQuestion("may", "-why 4 chapters?", 38, "h1");
+        QTRY_COMPARE(asked.count(), 1);
+        QCOMPARE(asked.first().first().toString(), QString("20261208-120000-abc"));
+        QCOMPARE(read("ask"), QStringList({"ask", "--highlight=h1", "--", "may", "-why 4 chapters?"}));
+        backend.askQuestion("may", "on a page", 38, "");
+        QTRY_COMPARE(asked.count(), 2);
+        QCOMPARE(read("ask"), QStringList({"ask", "--page=38", "--", "may", "on a page"}));
+
+        backend.makeNote("may", "May's bound", "More links, less stability", "stability", 62, "-a quote");
+        QTRY_COMPARE(backend.made(), QString("/n/pmls/mays-bound.norg"));
+        QCOMPARE(read("note"), QStringList({"note", "--title=May's bound", "--tags=stability", "--page=62",
+                                            "--quote=-a quote", "--", "may", "More links, less stability"}));
     }
 
     void aMissingCommandIsReported()

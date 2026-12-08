@@ -23,6 +23,14 @@ or the Trash. "Later" snoozes an item for one day, once.
                              communities, kinds and tag vocabulary (folio reads it)
   notes-file --trash PATH    move one item to the Trash (a note's photos too)
   notes-file --later PATH    snooze one item until tomorrow (once)
+  notes-file --suggest PATH  what it is probably about (JSON): projects, tags, notes it could
+                             join, folders it could go in; found by searching your notes
+     --file … --dest DIR     file it into that folder (inside the project) instead of the usual one
+     --file … --append NOTE  add a note to an existing note instead of making a new one
+  notes-file --auto          file the Boox's free notes by themselves when the guess is clear
+                             (one project well ahead, and a tag); folio lists them to check
+  notes-file --undo PATH     put a note filed by itself back in the inbox (--ok PATH: it's right)
+  notes-file --documents PATH  not notes material: move it to ~/Documents (a certificate, a form)
 
 The window never opens during a study-pomodoro focus block.
 NOTES_FILE_DRY=1 prints notifications and windows instead (tests).
@@ -180,8 +188,9 @@ def guess_kind(info: dict, pdf: Path) -> str:
 
 
 # ------------------------------------------------------------ filing actions
-def file_pdf(pdf: Path, community: ns.Community, kind: str, tags: list[str], name: str, info: dict, card: bool) -> Path:
-    dest = ns.unique(community.sources_dir(kind) / name)
+def file_pdf(pdf: Path, community: ns.Community, kind: str, tags: list[str], name: str, info: dict, card: bool,
+             folder: Path | None = None) -> Path:
+    dest = ns.unique((folder or community.sources_dir(kind)) / name)
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(pdf), dest)
     ns.forget_snooze(pdf)
@@ -199,16 +208,19 @@ def file_pdf(pdf: Path, community: ns.Community, kind: str, tags: list[str], nam
     return dest
 
 
-def file_note(note: Path, community: ns.Community, title: str, tags: list[str], source: str = "") -> Path:
+def file_note(note: Path, community: ns.Community, title: str, tags: list[str], source: str = "",
+              folder: Path | None = None) -> Path:
     text = note.read_text(errors="replace")
     fields = dict(title=title, type="note", author="me", community=community.slug,
                   categories=f"[{', '.join(tags)}]", updated=ns.today())
     if source:
         fields["source"] = source
     text = ns.set_meta(text, **fields)
-    dest = ns.unique(community.folder / f"{ns.slugify(title, 8)}.norg")
+    home = folder or community.folder
+    dest = ns.unique(home / f"{ns.slugify(title, 8)}.norg")
+    home.mkdir(parents=True, exist_ok=True)
     for img in capture.attachments(note):  # photos travel with their note: media/ stays relative
-        target = ns.unique(community.folder / "media" / img.name)
+        target = ns.unique(home / "media" / img.name)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(img), target)
         text = text.replace(f".image media/{img.name}", f".image media/{target.name}")
@@ -581,6 +593,156 @@ def arrived() -> None:
         open_window([])
 
 
+AUTO = ns.STATE / "autofiled.json"     # notes filed by themselves, until you check them
+
+
+def suggest(p: Path) -> dict:
+    """Guess where an item belongs, from what the closest passages of your notes are.
+
+    The item's title and first lines go to notes-search (by meaning and by
+    words); the projects of the best matches are scored (a match higher up
+    counts more), the tags those files carry suggest its tags, and the notes
+    among them (in ~/notes) are the ones it could be added to.
+
+    Parameters
+    ----------
+    p : Path
+        A PDF or an inbox note.
+
+    Returns
+    -------
+    dict
+        ``{"communities": [{"slug", "label", "score"}], "confident": bool,
+        "tags": [str], "notes": [{"path", "title", "community"}],
+        "folders": {slug: [str]}}``; empty lists when the search isn't there.
+    """
+    import tagstore as ts
+    if p.suffix.lower() == ".pdf":
+        info = pdftags.tag_one(p)
+        text = (info.get("title") or p.stem) + "\n" + subprocess.run(
+            ["pdftotext", "-l", "1", str(p), "-"], capture_output=True, text=True, errors="replace").stdout[:800]
+    else:
+        text = default_title(p) + "\n" + "\n".join(l for l in note_body(p) if l.strip())[:800]
+    search = shutil.which("notes-search") or str(Path(__file__).with_name("notes-search"))
+    try:
+        r = subprocess.run([search, "--json", "-n", "25", " ".join(text.split())[:700]], capture_output=True,
+                           text=True, timeout=60)
+        results = json.loads(r.stdout).get("results", []) if r.returncode == 0 else []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        results = []
+    coms = {c.slug: c for c in ns.communities()}
+    scores: dict[str, float] = {}
+    for rank, res in enumerate(results):
+        if res.get("community") in coms:
+            scores[res["community"]] = scores.get(res["community"], 0) + 1 / (rank + 3)
+    ranked = sorted(scores.items(), key=lambda x: -x[1])
+    eff = ts.effective()
+    top = ranked[0][0] if ranked else ""
+    own = {top, coms[top].short.lower()} if top else set()
+    tag_scores: dict[str, float] = {}
+    for rank, res in enumerate(results):
+        for t in eff.get(res["path"], {}):
+            if t.lower() not in own:
+                tag_scores[t] = tag_scores.get(t, 0) + 1 / (rank + 3) * (1.5 if res.get("community") == top else 1)
+    tags = [t for t, v in sorted(tag_scores.items(), key=lambda x: -x[1]) if v >= 0.08][:5]
+    notes = [dict(path=res["path"], title=res["title"], community=res["community"]) for res in results
+             if res["path"].startswith(str(ns.NOTES) + "/") and res["path"].endswith(".norg")
+             and "/boox/" not in res["path"] and Path(res["path"]).name != "index.norg"][:5]   # not sheets, not project pages
+    folders = {}
+    pdf_dirs: dict[str, dict[str, int]] = {}
+    if p.suffix.lower() == ".pdf":                   # where each project's PDFs already are, most first
+        import corpus
+        for f in corpus.load(refresh=False):
+            if f["kind"] == "pdf":
+                d = pdf_dirs.setdefault(f["community"], {})
+                d[str(Path(f["path"]).parent)] = d.get(str(Path(f["path"]).parent), 0) + 1
+    for slug, _ in ranked[:3]:
+        c = coms[slug]
+        if p.suffix.lower() == ".pdf":
+            base = c.sources_dir("papers").parent
+            have = [Path(d) for d, _ in sorted(pdf_dirs.get(slug, {}).items(), key=lambda x: -x[1])]
+            kinds = [base / k for k in PDF_KINDS]
+            folders[slug] = list(dict.fromkeys(ns.tilde(d) for d in kinds[:1] + have[:8] + kinds[1:]))
+        else:
+            folders[slug] = [ns.tilde(c.folder)] + [ns.tilde(d) for d in sorted(c.folder.rglob("*"))
+                             if d.is_dir() and len(d.relative_to(c.folder).parts) <= 2
+                             and not any(x.startswith((".", "_")) or x in ("boox", "media") for x in d.relative_to(c.folder).parts)]
+    second = ranked[1][1] if len(ranked) > 1 else 0.0
+    words = len(re.findall(r"[^\W\d_]{2,}", text))
+    closest = max((res.get("sim", 0.0) for res in results), default=0.0)
+    # Sure enough to file it without asking: it says something (an errand is a few words, and
+    # "call the bank" is as close to finance as a real note is to its course), it is about
+    # something in your notes, one project is well ahead, and it has a tag that isn't that project.
+    confident = (bool(ranked) and words >= 10 and closest >= 0.45 and ranked[0][1] >= 0.3
+                 and ranked[0][1] >= 1.8 * second and bool(tags))
+    return dict(communities=[dict(slug=s, label=coms[s].short, score=round(v, 3)) for s, v in ranked[:5]],
+                confident=confident, closest=round(closest, 3), words=words, tags=tags, notes=notes, folders=folders)
+
+
+def append_note(note: Path, target: Path, community: ns.Community) -> Path:
+    """Add an inbox note to an existing note: a dated heading, then its text.
+
+    Its photos move to the target's media/ folder; the inbox note goes to the
+    Trash (its text now lives in the target).
+
+    Parameters
+    ----------
+    note : Path
+        The inbox note.
+    target : Path
+        The note it joins (a .norg in ~/notes).
+    community : Community
+        The target's community (for its log).
+
+    Returns
+    -------
+    Path
+        The target.
+    """
+    body = "\n".join(note_body(note)).strip()
+    for img in capture.attachments(note):
+        dest = ns.unique(target.parent / "media" / img.name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(img), dest)
+        body = body.replace(f".image media/{img.name}", f".image media/{dest.name}")
+    title = default_title(note)
+    text = target.read_text(errors="replace").rstrip("\n")
+    text += f"\n\n* {title} ({ns.today()})\n" + "\n".join("  " + l if l.strip() else "" for l in body.splitlines()) + "\n"
+    target.write_text(text)
+    ns.trash(note)
+    ns.forget_snooze(note)
+    ns.log(community, f"added note “{title}” to {{:{target.stem}:}}[{target.stem}]")
+    return target
+
+
+def auto_file() -> None:
+    """File the Boox's free notes whose guess is clear; leave the rest in the inbox.
+
+    Clear means at least ten words, a passage of your notes close in meaning
+    (cosine 0.45 or more), one project well ahead of the next (1.8 times its
+    score) and at least one tag that isn't the project's name. Each one is listed in
+    ``autofiled.json`` until you check it (folio shows them on Today).
+    """
+    done = json.loads(AUTO.read_text()) if AUTO.exists() else []
+    for it in ns.queue():
+        p = it.path
+        if it.kind != "note" or ns.read_meta(p).get("via") != "boox":   # once converted, only its header says so
+            continue
+        g = suggest(p)
+        if not g["confident"]:
+            print(f"left in the inbox (not sure where): {p.name}")
+            continue
+        community = ns.community_by_slug(g["communities"][0]["slug"])
+        tags = g["tags"][:3]
+        title = default_title(p)
+        dest = file_note(p, community, title, tags)
+        done.append(dict(path=str(dest), title=title, community=community.slug, tags=tags,
+                         when=time.strftime("%Y-%m-%d %H:%M"), others=[c["slug"] for c in g["communities"][1:3]]))
+        print(f"filed by itself: {title} → {ns.tilde(dest)} ({', '.join(tags)})")
+    ns.STATE.mkdir(parents=True, exist_ok=True)
+    AUTO.write_text(json.dumps(done, ensure_ascii=False, indent=1))
+
+
 def queue_json() -> None:
     """Print the queue, with each item's preview and guesses, as one JSON object."""
     items = []
@@ -608,7 +770,8 @@ def queue_json() -> None:
                      meta="captured from " + ns.read_meta(p)["source"] if ns.read_meta(p).get("source") else "")
         items.append(d)
     coms = [dict(slug=c.slug, label=c.short, title=c.title, status=c.status, kind=c.kind) for c in ns.communities()]
-    print(json.dumps(dict(items=items, communities=coms, pdf_kinds=PDF_KINDS, vocabulary=ns.vocabulary()),
+    auto = [a for a in (json.loads(AUTO.read_text()) if AUTO.exists() else []) if Path(a["path"]).exists()]
+    print(json.dumps(dict(items=items, communities=coms, pdf_kinds=PDF_KINDS, vocabulary=ns.vocabulary(), auto=auto),
                      ensure_ascii=False))
 
 
@@ -631,6 +794,13 @@ def main() -> None:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--trash")
     ap.add_argument("--later")
+    ap.add_argument("--suggest")
+    ap.add_argument("--dest")
+    ap.add_argument("--append")
+    ap.add_argument("--auto", action="store_true")
+    ap.add_argument("--undo")
+    ap.add_argument("--documents")
+    ap.add_argument("--ok")
     ap.add_argument("-h", "--help", action="store_true")
     a = ap.parse_args()
 
@@ -642,6 +812,41 @@ def main() -> None:
         return
     if a.json:
         queue_json()
+        return
+    if a.documents:
+        p = ns.expand(a.documents).resolve()
+        if p not in {i.path.resolve() for i in ns.queue(include_snoozed=True)}:
+            sys.exit(f"not waiting to be filed: {ns.tilde(p)}")
+        dest = ns.unique(DOCUMENTS / p.name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(p), dest)
+        ns.forget_snooze(p)
+        print(dest)
+        return
+    if a.suggest:
+        print(json.dumps(suggest(ns.expand(a.suggest).resolve()), ensure_ascii=False))
+        return
+    if a.auto:
+        auto_file()
+        return
+    if a.undo or a.ok:
+        p = ns.expand(a.undo or a.ok).resolve()
+        done = json.loads(AUTO.read_text()) if AUTO.exists() else []
+        entry = next((d for d in done if Path(d["path"]).resolve() == p), None)
+        if not entry:
+            sys.exit(f"not a note filed by itself: {ns.tilde(p)}")
+        done.remove(entry)
+        if a.undo:
+            back = ns.unique(ns.NOTES / "inbox" / p.name)
+            back.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(p), back)
+            c = ns.community_by_slug(entry["community"])
+            if c:
+                ns.log(c, f"took “{entry['title']}” back to the inbox")
+            print(f"back in the inbox: {ns.tilde(back)}")
+        else:
+            print(f"kept: {ns.tilde(p)}")
+        AUTO.write_text(json.dumps(done, ensure_ascii=False, indent=1))
         return
     if a.trash or a.later:
         p = ns.expand(a.trash or a.later).resolve()
@@ -677,11 +882,23 @@ def main() -> None:
         tags = [t.strip() for t in a.tags.split(",") if t.strip()]
         if p.parent == capture.PHONE and capture.kind_of(p) in ("photo", "text"):
             p = capture.convert(p) or sys.exit(f"{a.file} was already converted (see ~/notes/inbox)")
-        if p.suffix.lower() == ".pdf":
+        folder = None
+        if a.dest:
+            folder = ns.expand(a.dest).resolve()
+            if not community.owns(folder):
+                sys.exit(f"{ns.tilde(folder)} isn't inside {community.slug} ({ns.tilde(community.folder)}"
+                         + (f" or {ns.tilde(community.path)})" if community.path else ")"))
+        if a.append:
+            target = ns.expand(a.append).resolve()
+            if p.suffix.lower() == ".pdf" or target.suffix != ".norg" or not target.exists():
+                sys.exit("--append adds a note to an existing .norg note")
+            dest = append_note(p, target, ns.community_for(target) or community)
+        elif p.suffix.lower() == ".pdf":
             info = pdftags.tag_one(p)
-            dest = file_pdf(p, community, a.kind, tags or info.get("tags") or [], a.name or suggest_name(info, p), info, a.card)
+            dest = file_pdf(p, community, a.kind, tags or info.get("tags") or [], a.name or suggest_name(info, p), info,
+                            a.card, folder)
         else:
-            dest = file_note(p, community, a.title or default_title(p), tags)
+            dest = file_note(p, community, a.title or default_title(p), tags, folder=folder)
         print(dest)
         subprocess.run([sys.executable, str(Path(__file__).with_name("notes-communities"))], check=False)
         return

@@ -528,7 +528,8 @@ class Engine:
             out[t] = [t] + alts
         return out
 
-    def query(self, q: str, n: int = 20, community: str | None = None, kind: str | None = None) -> dict:
+    def query(self, q: str, n: int = 20, community: str | None = None, kind: str | None = None,
+              path: str | None = None, exclude: list[str] | None = None, hits: int = 3) -> dict:
         """Answer a query.
 
         Parameters
@@ -541,6 +542,13 @@ class Engine:
             Only this community (its slug).
         kind : str or None
             Only ``notes`` (text files), ``pdf`` or a corpus kind.
+        path : str or None
+            Only this file: its best passages, ranked among its own, not the
+            whole index's (for "where does this source answer my question?").
+        exclude : list of str or None
+            Leave these files out (for "what do my other notes say?").
+        hits : int
+            Up to how many passages per file.
 
         Returns
         -------
@@ -555,27 +563,43 @@ class Engine:
         terms = [t for t in re.findall(r"[^\W_]+", q.lower()) if t]
         fixes = self.corrections(terms)
         corrected = " ".join(fixes[t][1] if self.vocab.get(t, 0) == 0 and len(fixes[t]) > 1 else t for t in terms)
-        pool = 1500 if (community or kind) else 400
+        pool = 1500 if (community or kind or exclude) else 400
         score: dict[int, float] = {}
+        cosine: dict[int, float] = {}                  # how close in meaning, for "is this about anything here?"
+        # One file: rank its own passages only, so a long book's best page
+        # isn't crowded out by the rest of the index.
+        own = None
+        if path:
+            own = np.array([i for (i,) in self.db.execute("SELECT id FROM chunks WHERE path=? ORDER BY id", (path,))],
+                           dtype=np.int64)
+            pool = max(len(own), 1)
         groups = [" OR ".join('"' + w.replace('"', "") + '"' for w in fixes[t]) for t in terms]
         if groups:
             match = " OR ".join(f"({g})" for g in groups)
+            only = " AND rowid IN (SELECT id FROM chunks WHERE path=?)" if path else ""
             try:
-                rows = self.db.execute("SELECT rowid FROM fts WHERE fts MATCH ? ORDER BY bm25(fts, 2.0, 1.0) LIMIT ?",
-                                       (match, pool)).fetchall()
+                rows = self.db.execute(f"SELECT rowid FROM fts WHERE fts MATCH ?{only} ORDER BY bm25(fts, 2.0, 1.0) LIMIT ?",
+                                       (match, *([path] if path else []), pool)).fetchall()
             except sqlite3.OperationalError:
                 rows = []
             for r, (i,) in enumerate(rows):
                 score[i] = score.get(i, 0.0) + 1 / (60 + r)
-        if len(self.ids) and corrected.strip():
+        if len(self.ids) and corrected.strip() and (own is None or len(own)):
             qv = self.model.encode([corrected], normalize=True)[0].astype(np.float32)
-            sims = self.vecs @ qv
-            top = np.argpartition(-sims, min(pool, len(sims) - 1))[:pool]
-            for r, j in enumerate(top[np.argsort(-sims[top])]):
+            rows_of = np.searchsorted(self.ids, own) if own is not None else None
+            if rows_of is not None:
+                rows_of = rows_of[(rows_of < len(self.ids)) & (self.ids[np.minimum(rows_of, len(self.ids) - 1)] == own)]
+            sims = self.vecs[rows_of] @ qv if rows_of is not None else self.vecs @ qv
+            top = np.argpartition(-sims, min(pool, len(sims) - 1))[:pool] if len(sims) > 1 else np.arange(len(sims))
+            for r, k in enumerate(top[np.argsort(-sims[top])]):
+                j = int(rows_of[k]) if rows_of is not None else int(k)
+                k = int(k)
                 i = int(self.ids[j])
                 score[i] = score.get(i, 0.0) + 1 / (60 + r)
+                cosine[i] = float(sims[k])
         if not score:
-            return dict(query=q, corrected=corrected, results=[], ms=int(1000 * (time.time() - t0)))
+            return dict(query=q, corrected=corrected if corrected != " ".join(terms) else "", results=[],
+                        ms=int(1000 * (time.time() - t0)))
         ranked = sorted(score, key=lambda i: -score[i])[:pool]
         marks = ",".join("?" * len(ranked))
         info = {r[0]: r[1:] for r in self.db.execute(
@@ -591,21 +615,23 @@ class Engine:
             if j is None or pref < info[j][11]:
                 best_of_hash[h] = i
         words = sorted({w for alts in fixes.values() for w in alts}, key=len, reverse=True)
+        skip = set(exclude or [])
         files: dict[str, dict] = {}
         for i in ranked:
             if i not in info or best_of_hash.get(info[i][6]) != i:
                 continue
-            path, line, page, block, heading, body, _, title, com, label, k, _ = info[i]
-            if community and com != community:
+            path_, line, page, block, heading, body, _, title, com, label, k, _ = info[i]
+            if (community and com != community) or (path and path != path_) or (exclude and path_ in skip):
                 continue
             if kind and not (k == kind or (kind == "notes" and k != "pdf")):
                 continue
-            f = files.setdefault(path, dict(path=path, title=title, community=com, label=label, kind=k,
-                                            score=0.0, hits=[]))
+            f = files.setdefault(path_, dict(path=path_, title=title, community=com, label=label, kind=k,
+                                             score=0.0, sim=0.0, hits=[]))
             f["score"] = max(f["score"], score[i])
-            if len(f["hits"]) < 3:
+            f["sim"] = round(max(f["sim"], cosine.get(i, 0.0)), 3)
+            if len(f["hits"]) < hits:
                 f["hits"].append(dict(line=line, page=page, block=block, heading=heading,
-                                      snippet=snippet(body, words)))
+                                      snippet=snippet(body, words), sim=round(cosine.get(i, 0.0), 3)))
         results = sorted(files.values(), key=lambda f: -f["score"])[:n]
         return dict(query=q, corrected=corrected if corrected != " ".join(terms) else "",
                     results=results, ms=int(1000 * (time.time() - t0)))
@@ -667,7 +693,8 @@ def serve() -> None:
                         break
                     data += part
                 req = json.loads(data or b"{}")
-                res = engine.query(req.get("q", ""), int(req.get("n", 20)), req.get("community"), req.get("kind"))
+                res = engine.query(req.get("q", ""), int(req.get("n", 20)), req.get("community"), req.get("kind"),
+                                   req.get("path"), req.get("exclude"), int(req.get("hits", 3)))
             except Exception as e:   # one bad request mustn't stop the server
                 res = dict(error=f"{type(e).__name__}: {e}")
             try:
@@ -688,13 +715,17 @@ def main() -> None:
     q.add_argument("-n", type=int, default=20)
     q.add_argument("--in", dest="community")
     q.add_argument("--kind")
+    q.add_argument("--path")
+    q.add_argument("--exclude", action="append")
+    q.add_argument("--hits", type=int, default=3)
     args = ap.parse_args()
     if args.cmd == "index":
         index(args.quiet)
     elif args.cmd == "serve":
         serve()
     else:
-        print(json.dumps(Engine().query(" ".join(args.words), args.n, args.community, args.kind), ensure_ascii=False))
+        print(json.dumps(Engine().query(" ".join(args.words), args.n, args.community, args.kind, args.path,
+                                        args.exclude, args.hits), ensure_ascii=False))
 
 
 if __name__ == "__main__":

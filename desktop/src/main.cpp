@@ -32,10 +32,11 @@ int main(int argc, char *argv[]) {
     Theme theme;
     Backend backend;
 
-    // `folio map` (or inbox, boox) opens on that page: a key binding can go
-    // straight to the inbox, say.
-    const QStringList pages{"search", "map", "inbox", "boox"};
-    const QString first = app.arguments().size() > 1 ? app.arguments().at(1) : QString();
+    // `folio reading` (or search, map) opens on that page, for a key binding;
+    // the old names still work (inbox is on Today, the Boox's page is Reading).
+    const QStringList pages{"today", "reading", "search", "map"};
+    QString first = app.arguments().size() > 1 ? app.arguments().at(1) : QString();
+    first = first == "inbox" ? "today" : first == "boox" ? "reading" : first;
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

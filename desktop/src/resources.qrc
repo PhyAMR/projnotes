@@ -9,6 +9,11 @@
         <file alias="CommunityMap.qml">CommunityMap.qml</file>
         <file alias="InboxPage.qml">InboxPage.qml</file>
         <file alias="BooxPage.qml">BooxPage.qml</file>
+        <file alias="ReadingPage.qml">ReadingPage.qml</file>
+        <file alias="NoteRow.qml">NoteRow.qml</file>
+        <file alias="TodayPage.qml">TodayPage.qml</file>
+        <file alias="Card.qml">Card.qml</file>
+        <file alias="LearnPanel.qml">LearnPanel.qml</file>
         <file alias="i18n/en.json">i18n/en.json</file>
     </qresource>
 </RCC>

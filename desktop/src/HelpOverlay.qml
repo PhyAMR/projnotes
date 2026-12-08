@@ -14,7 +14,7 @@ Rectangle {
 
     readonly property var groups: [
         [qsTr("Everywhere"), [
-            ["1 2 3 4 · Ctrl+1…4", qsTr("Search, Map, Inbox, Boox")],
+            ["1 2 3 4 · Ctrl+1…4", qsTr("Today, Reading, Search, Map")],
             ["/ · Ctrl+K", qsTr("Search")],
             ["F5 · Ctrl+R", qsTr("Load the page again")],
             ["? · F1", qsTr("These keys")],
@@ -31,15 +31,30 @@ Rectangle {
             ["Enter · double-click", qsTr("The chosen project's own map: its topics and files")],
             ["Backspace · Escape", qsTr("Back to all projects")],
             ["Escape", qsTr("Clear the choice")]]],
-        [qsTr("Inbox"), [
+        [qsTr("Today"), [
+            ["R", qsTr("Carry on reading")],
+            ["↑ ↓ · Enter", qsTr("Choose a question · go to its passage")],
+            ["← →", qsTr("Open, due, answered, known, all")],
+            ["F", qsTr("File what waits (Backspace: back)")]]],
+        [qsTr("Filing"), [
             ["↑ ↓", qsTr("Choose an item")],
             ["Ctrl+Enter", qsTr("File it")],
             ["Ctrl+O", qsTr("Open it first")],
             ["Ctrl+L", qsTr("Later: until tomorrow (once)")],
             ["Ctrl+Delete", qsTr("Move it to the Trash")]]],
-        [qsTr("Boox"), [
-            ["Enter", qsTr("Open the source's sheet")],
-            ["Ctrl+O", qsTr("Open the PDF where you stopped")]]]
+        [qsTr("Reading"), [
+            ["J K · ↓ ↑", qsTr("Next or previous note; the PDF follows")],
+            ["] [", qsTr("Next or previous page with notes")],
+            ["O · Shift+O", qsTr("Next or previous open question")],
+            ["P", qsTr("The picture of your ink for this note")],
+            ["I", qsTr("Show or hide your ink on the pages")],
+            ["V · E", qsTr("Open the PDF in the viewer · the sheet in Neovim")],
+            ["A", qsTr("Answer the chosen question, then compare with the source")],
+            ["W", qsTr("After reading: every open question in turn")],
+            ["N", qsTr("Ask a question on the chosen passage (or the page)")],
+            ["M", qsTr("Make the chosen entry a note of your own")],
+            ["L", qsTr("Show or hide Elsewhere in your notes")],
+            ["Ctrl+Enter · Ctrl+L · Ctrl+N", qsTr("Save · look in the source · next question")]]]
     ]
 
     Rectangle {

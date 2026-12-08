@@ -6,10 +6,20 @@
   notes-boox questions --all       every question, with its state and next review
   notes-boox check                 what doesn't match between the Boox's data and the laptop
   notes-boox --json                all of it as one JSON object (the folio app reads it)
+  notes-boox source SLUG           one source, merged in reading order, as JSON (folio's Reading page)
+  notes-boox ask SLUG TEXT [--page N | --highlight ID]
+                                   a question of yours, for the Boox to take into its schedule
+  notes-boox answer SLUG ID TEXT   your answer to a question, into the source's reading card
+  notes-boox note SLUG TEXT --title T [--tags a,b] [--page N] [--quote Q]
+                                   a note of your own from the source, in its project
 
-Read only: the Boox app writes its notes next to each shelved PDF
-(~/notes/<project>/boox/), _boox/review.tsv and inbox/phone, and nothing on the
-laptop writes them (so Syncthing never sees two writers). Questions are the
+The Boox app writes its notes next to each shelved PDF (~/notes/<project>/boox/),
+_boox/review.tsv and inbox/phone, and nothing on the laptop writes them (so
+Syncthing never sees two writers). What you write on the laptop goes in laptop
+files: answers in the reading card (made from the template when there is none),
+notes of your own in the project. Questions and answers also go in
+_boox/laptop.json, which the Boox app takes in (a laptop answer starts the
+question's reviews there). TEXT "-" reads standard input. Questions are the
 text the Boox's recognizer read; handwriting stays on the Boox, so the few
 written before that show as "(handwritten, on the Boox)". The review schedule is
 the app's, worked out from _boox/review.tsv the same way.
@@ -180,7 +190,9 @@ def as_json() -> None:
                       items=[item(x, q) for q in sorted(x.items, key=lambda i: (i.page, i.created))])
                  for x in sorted(s.sources, key=lambda x: (-x.synced, x.title))],
         open=len(s.open), due=len(s.due), answered=s.answered, known=s.known, next_due=s.next_due,
-        per_day=boox.PER_DAY, problems=boox.problems())
+        per_day=boox.PER_DAY, problems=boox.problems(), questions=boox.all_questions(),
+        last=(json.loads((boox.BOOX / "state.json").read_text()).get("last", "")
+              if (boox.BOOX / "state.json").exists() else ""))
     print(json.dumps(out, ensure_ascii=False))
 
 
@@ -189,6 +201,9 @@ def main() -> None:
     if sys.argv[1:] == ["--json"]:
         as_json()
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "source":
+        print(json.dumps(boox.source_view(sys.argv[2]), ensure_ascii=False))
+        return
     ap = argparse.ArgumentParser(prog="notes-boox", description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd")
     q = sub.add_parser("questions")
@@ -196,8 +211,37 @@ def main() -> None:
     q.add_argument("--all", action="store_true")
     sub.add_parser("check")
     sub.add_parser("status")
+    k = sub.add_parser("ask")
+    k.add_argument("slug")
+    k.add_argument("text")
+    k.add_argument("--page", type=int, default=0)
+    k.add_argument("--highlight", default="")
+    a = sub.add_parser("answer")
+    a.add_argument("slug")
+    a.add_argument("id")
+    a.add_argument("text")
+    n = sub.add_parser("note")
+    n.add_argument("slug")
+    n.add_argument("text")
+    n.add_argument("--title", required=True)
+    n.add_argument("--tags", default="")
+    n.add_argument("--page", type=int, default=0)
+    n.add_argument("--quote", default="")
     args = ap.parse_args()
-    if args.cmd == "questions":
+    if args.cmd in ("ask", "answer", "note"):
+        text = sys.stdin.read() if args.text == "-" else args.text
+        try:
+            if args.cmd == "ask":
+                out = boox.write_question(args.slug, text, args.page, args.highlight)
+            elif args.cmd == "answer":
+                out = boox.write_answer(args.slug, args.id, text)
+            else:
+                out = boox.write_note(args.slug, args.title, text, [t.strip() for t in args.tags.split(",") if t.strip()],
+                                      args.page, args.quote)
+        except ValueError as e:
+            sys.exit(str(e))
+        print(out)
+    elif args.cmd == "questions":
         questions(args.which, args.all)
     elif args.cmd == "check":
         check()

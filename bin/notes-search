@@ -5,6 +5,8 @@
        -n N                          how many files (20)
        --in COMMUNITY                only one community (pmls, infinf …)
        --pdf | --notes               only PDFs, or only text files
+       --path FILE                   only that file: its best passages (with --hits N, 3)
+       --exclude FILE                leave a file out (again for more)
        --json | --jsonl              for programs: one object, or one line per passage
   notes-search setup                 install it (~150 MB in ~/.local/share/notes-search), index
   notes-search index                 update the index now (a timer does it every 20 minutes)
@@ -109,7 +111,7 @@ def ask(req: dict) -> dict:
     Parameters
     ----------
     req : dict
-        ``{"q", "n", "community", "kind"}``.
+        ``{"q", "n", "community", "kind", "path", "exclude", "hits"}``.
 
     Returns
     -------
@@ -132,7 +134,10 @@ def ask(req: dict) -> dict:
         if not PY.exists():
             sys.exit("not set up: notes-search setup")
         cmd = engine("query", "-n", str(req["n"]), *(["--in", req["community"]] if req.get("community") else []),
-                     *(["--kind", req["kind"]] if req.get("kind") else []), req["q"])
+                     *(["--kind", req["kind"]] if req.get("kind") else []),
+                     *(["--path", req["path"]] if req.get("path") else []),
+                     *[a for x in req.get("exclude") or [] for a in ("--exclude", x)],
+                     "--hits", str(req.get("hits", 3)), "--", req["q"])
         r = subprocess.run(cmd, capture_output=True, text=True, env=env())
         if r.returncode != 0:
             sys.exit(r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "the search failed")
@@ -218,10 +223,14 @@ def main() -> None:
     ap.add_argument("--in", dest="community")
     ap.add_argument("--pdf", action="store_const", const="pdf", dest="kind")
     ap.add_argument("--notes", action="store_const", const="notes", dest="kind")
+    ap.add_argument("--path", type=lambda x: os.path.abspath(os.path.expanduser(x)))
+    ap.add_argument("--exclude", action="append", type=lambda x: os.path.abspath(os.path.expanduser(x)))
+    ap.add_argument("--hits", type=int, default=3)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--jsonl", action="store_true")
     args = ap.parse_args()
-    res = ask(dict(q=" ".join(args.words), n=args.n, community=args.community, kind=args.kind))
+    res = ask(dict(q=" ".join(args.words), n=args.n, community=args.community, kind=args.kind,
+                   path=args.path, exclude=args.exclude, hits=args.hits))
     if args.json:
         print(json.dumps(res, ensure_ascii=False))
     elif args.jsonl:   # one line per passage, best files first (the Neovim picker reads this)

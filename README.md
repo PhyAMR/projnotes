@@ -134,6 +134,14 @@ What happens to a capture in `inbox/phone` (`notes-phone.path` watches it):
   capture keeps its own meta block: one that names what it is about (`source:`
   the PDF, `page:`, `reading:` its card) keeps it, and the filing window offers
   that source's community first.
+- **Free notes from the Boox** (its Write tab) are then filed by themselves
+  when the place is clear: `notes-file --auto` searches your notes for what
+  the note says, and files it when it has at least ten words, a passage of
+  your notes is close in meaning, one project is well ahead of the others
+  and the closest notes give it a tag. Errands ("buy milk, call the bank")
+  and anything unclear stay in the inbox with the guesses ready. folio's
+  Today lists what was filed this way, with *Keep* and *Back to the inbox*
+  (`notes-file --undo PATH`).
 - **Photos** you drop there yourself become a note that shows the photo, which
   moves to `inbox/media/` turned upright, at most 2400 px wide, with its EXIF
   data stripped. When OCR is confident (4 words or more, at 70 % or more), the
@@ -263,7 +271,20 @@ notes-boox                  # sources being read: page, open questions, Before/A
 notes-boox questions pmls   # open questions of a community (or of one source, by its slug)
 notes-boox questions --all  # every question, its state and its next review
 notes-boox check            # what doesn't match: shelf entries, handwriting on the laptop, conflicts
+notes-boox ask SLUG "Why…?" --page 12              # a question, for the Boox to take in (or --highlight ID)
+notes-boox answer SLUG ID "In my words…"           # an answer, into the source's reading card
+notes-boox note SLUG "…" --title T --tags a,b --page 12 --quote "…"   # a note of your own from it
 ```
+
+What you write about a source on the laptop goes in laptop files: an answer
+under `* My answers` in its reading card (made from the template when there is
+none), a note in its project with the quote, the page and a link back. Folio's
+Reading page writes all three. Questions and answers also go in
+`_boox/laptop.json` (laptop-written, like `shelf.tsv`), which the Boox app
+takes into its own data: a question joins its others, an answer marks it
+answered and starts its reviews. Each is taken in once (the app keeps a record
+in the source's data), so a question deleted on the Boox stays deleted and an
+answer changed there isn't overwritten; a new answer from the laptop is.
 
 - **The home page** (`index.norg`) gets an *On the Boox* section (reviews due,
   open questions, the sources being read, each linking its sheet), and each
@@ -285,9 +306,10 @@ notes-boox check            # what doesn't match: shelf entries, handwriting on 
 ## Folio (the desktop app)
 
 [`desktop/`](desktop/README.md) is a desktop app over all of this, in one
-window: search as you type, a calm map of the projects and the tags they share
-(one dot per project instead of a dot per file), the filing inbox, and the
-Boox's reading and questions. It asks the commands below for their data
+window: Today (carry on reading, reviews, what waits, every question), Reading
+(a source's PDF with your highlights and ink, beside everything written on it:
+typed in plain text, read from your handwriting in italic, questions in bold),
+Search as you type, and a calm Map of the projects and the tags they share. It asks the commands below for their data
 (`notes-search`, `notes-map --app-json`, `notes-file --json`, `notes-boox --json`)
 and opens notes with `notes-open`, so the rules stay here. Install it with
 `desktop/bin/install` (needs sudo, for pacman).
@@ -303,6 +325,8 @@ words, and forgives typos:
 notes-search why are large ecosystems unstable    # May's book p. 250, your PMLS chapter, Allesina's papers
 notes-search teleportaion protocl                 # searched for: teleportation protocol
 notes-search --in infinf --pdf conditional entropy
+notes-search --path BOOK.pdf --hits 4 why are large ecosystems unstable   # the book's best passages
+notes-search --exclude BOOK.pdf why are large ecosystems unstable         # everything but the book
 notes-search setup                                # once: ~150 MB in ~/.local/share/notes-search
 ```
 
@@ -446,7 +470,8 @@ notes-index query [--json] | stats | roots | links
 notes-file [--window]                        file what waits (Downloads PDFs, inbox, Boox captures)
 notes-file --one <path> [--then-open]        file one item (pdf-open uses this)
 notes-file --count | --daily | --arrived     queue size; the 19:00 round; the watcher
-notes-file --file <path> --community <slug> [--kind K] [--tags "a, b"] [--card]
+notes-file --file <path> --community <slug> [--kind K] [--tags "a, b"] [--card] [--dest DIR | --append NOTE]
+notes-file --suggest <path> | --auto | --undo <path> | --documents <path>   guesses, auto-filing, Documents
 notes-communities [--list | --tags | --for <path>]  write ~/notes/index.norg; communities; tags; owner
 notes-map [--open] [--no-scan]               build ~/notes/_map/map.html
 notes-shelf add PDF… | rm | list | sync      PDFs for the Boox, copied into <project>/boox/
@@ -461,6 +486,7 @@ notes-phone ignores | backup                 what the Boox gets; the handwriting
 notes-phone convert [--wait] | ocr <img>…    captures → inbox notes; try OCR on images
 notes-phone ocr-setup                        install OCRia-nano-1 for photo OCR (else Tesseract)
 notes-boox [questions [WHICH] | check]       what the Boox wrote: reading, questions, reviews
+notes-boox ask | answer | note SLUG …         a question for the Boox, an answer in the card, a note of your own
 notes-ocr [setup | all | run PDF | show SLUG [PAGE]]   read shelf PDFs: layout, text, equations
 notes-search WORDS… [--in C] [--pdf|--notes] | setup | index | status   search by meaning and words
 notes-open FILE [--line N | --page N]        a note in the projnotes Neovim, a PDF in the viewer

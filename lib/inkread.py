@@ -51,7 +51,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pdflayout  # noqa: E402  (stdlib only at import)
 
-VERSION = 2   # 2: squiggles and dots aren't read, unsure readings say so, Before questions once
+VERSION = 3   # 3: also <slug>.ink.json for folio; 2: squiggles and dots aren't read, unsure readings say so, Before questions once
 TROCR_REPO, TROCR_REV = "microsoft/trocr-base-handwritten", "eaacaf452b06415df8f10bb6fad3a4c11e609406"
 MODELS = {TROCR_REPO: (TROCR_REV, ["config.json", "generation_config.json", "merges.txt", "model.safetensors",
                                    "preprocessor_config.json", "special_tokens_map.json", "tokenizer_config.json",
@@ -709,14 +709,17 @@ def page_entries(n: int, strokes: list[Stroke], doc, layout: dict, readers: Read
         if quoted:
             b = nearest_block(above)
             entries.append(dict(page=n, y=l.box[1], heading=describe(b, blocks) if b else "", block=b["k"] if b else 0,
-                                items=[f"underlined: “{quoted}”"], image=""))
+                                items=[f"underlined: “{quoted}”"], image="",
+                                kind="underline", box=l.box, read=[("text", quoted)]))
 
     for c in circled:
         b = c["target"]
         notes = [said(w["read"]) for w in c["linked"]]
         items = [f"circled{' · ' + c['what'] if c['what'] else ''}"] + [f"note on it: {x}" for x in notes]
         entries.append(dict(page=n, y=c["stroke"].box[1], heading=c["what"] or (describe(b, blocks) if b else ""),
-                            block=b["k"] if b else 0, items=items, image=c["image"]))
+                            block=b["k"] if b else 0, items=items, image=c["image"],
+                            kind="circle", box=c["stroke"].box, what=c["what"],
+                            read=[r for w in c["linked"] for r in w["read"]]))
     for w in writings:
         if not w["read"] or (w["linked"] and "stroke" in w["linked"]):
             continue                                   # empty, or already under its circle
@@ -727,11 +730,12 @@ def page_entries(n: int, strokes: list[Stroke], doc, layout: dict, readers: Read
             b = nearest_block(w["box"])
             items = [said(w["read"]) + ("  (in the margin)" if w["box"][0] > 0.9 or w["box"][2] < 0.1 else "")]
         entries.append(dict(page=n, y=w["box"][1], heading=describe(b, blocks) if b else "", block=b["k"] if b else 0,
-                            items=items, image=""))
+                            items=items, image="", kind="writing", box=w["box"], read=w["read"],
+                            what=w["linked"]["what"] if w["linked"] else ""))
     for s in m["other"]:
         b = nearest_block(s.box)
         entries.append(dict(page=n, y=s.box[1], heading=describe(b, blocks) if b else "", block=b["k"] if b else 0,
-                            items=["a mark (not read)"], image=""))
+                            items=["a mark (not read)"], image="", kind="mark", box=s.box, read=[]))
     page.close()
     return entries
 
@@ -776,7 +780,8 @@ def pen_entries(data: dict, ink: Path, readers: Readers) -> tuple[list[dict], li
             rect = it.get("rect") or [0, 0, 0, 0]
             text = said(read)
             entries.append(dict(page=n, y=rect[1], heading=f"{label} on “{' '.join(passage.split()[:8])}…”" if passage
-                                else label, block=0, items=[f"{label}: {text}"], image="", rect=rect))
+                                else label, block=0, items=[f"{label}: {text}"], image="", rect=rect,
+                                kind=label, box=rect, read=read, item=it.get("id", ""), part=part, picture=str(f)))
     before = []
     latest: dict[str, Path] = {}
     for f in sorted(ink.glob("before-*.png")):          # before-<part>-<time>.png: the newest of each part counts
@@ -786,12 +791,16 @@ def pen_entries(data: dict, ink: Path, readers: Readers) -> tuple[list[dict], li
     # A question the Boox's recognizer already read keeps its text.
     typed = {Path((it.get("body") or {}).get("ink", "")).name: (it.get("body") or {}).get("text", "")
              for it in data.get("items", []) if it.get("origin") == "before"}
+    data_before = []
     for part in sorted(latest, key=lambda p: list(names).index(p) if p in names else 99):
         f = latest[part]
-        read = [("text", typed[f.name])] if typed.get(f.name) else read_lines(readers, image_lines(Image.open(f)))
+        by_boox = bool(typed.get(f.name))
+        read = [("text", typed[f.name])] if by_boox else read_lines(readers, image_lines(Image.open(f)))
         if read:
             before.append(f"{names.get(part, part)}: " + said(read))
-    return entries, before
+            data_before.append(dict(part=part, label=names.get(part, part), read=read, picture=str(f),
+                                    by="boox" if by_boox else "laptop"))
+    return entries, before, data_before
 
 
 # ---------------------------------------------------------------- the sheet
@@ -906,12 +915,23 @@ def read_source(pdf: Path, ink: Path, out: Path, media: Path | None) -> int:
         if strokes and 1 <= n <= len(doc):
             log(f"  p. {n}: {len(strokes)} strokes")
             entries += page_entries(n, strokes, doc, layout, readers, media, slug)
-    pens, before = pen_entries(data, ink, readers)
+    pens, before, data_before = pen_entries(data, ink, readers)
     entries += pens
     doc.close()
     rel = os.path.relpath(media, out.parent) if media else ""
     pdflayout.write_atomic_text(out, sheet(data.get("title") or slug, slug, community, data.get("original", ""),
                                            signature_of(ink), before, entries, layout, rel))
+    # The same, for programs (folio): positions, the Boox item each reading belongs to, the ink's picture.
+    def plain(read):
+        return [dict(kind=k, text=c.removesuffix(" (unsure)"), unsure=c.endswith(" (unsure)")) for k, c in read]
+    pdflayout.write_atomic_text(out.with_suffix("").with_suffix(".ink.json"), json.dumps(dict(
+        version=VERSION, slug=slug, ink=signature_of(ink),
+        before=[dict(b, read=plain(b["read"])) for b in data_before],
+        entries=[dict(kind=e.get("kind", ""), page=e["page"], block=e["block"], heading=e["heading"],
+                      box=[round(v, 4) for v in e.get("box", [])], read=plain(e.get("read", [])),
+                      what=e.get("what", ""), item=e.get("item", ""), part=e.get("part", ""),
+                      picture=e.get("picture", ""), crop=str(media / e["image"]) if media and e.get("image") else "")
+                 for e in entries]), ensure_ascii=False))
     return len(entries)
 
 
