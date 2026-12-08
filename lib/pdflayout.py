@@ -59,7 +59,7 @@ import time
 import traceback
 from pathlib import Path
 
-VERSION = 2   # 2: letter-spaced titles joined, "5-28" read as 5.28
+VERSION = 3   # 2: letter-spaced titles joined, "5-28" read as 5.28; 3: tall equations read line by line, loops caught
 DPI = 200
 LAYOUT_REPO, LAYOUT_FILE = "juliozhao/DocLayout-YOLO-DocStructBench", "doclayout_yolo_docstructbench_imgsz1024.pt"
 MATH_REPO = "OleehyO/TexTeller"
@@ -77,7 +77,9 @@ KIND = {"title": "title", "plain text": "text", "figure": "figure", "figure_capt
 CAPTION_OF = {"figure_caption": "figure", "table_caption": "table", "table_footnote": "table"}
 HAS_TEXT = {"title", "text", "caption", "number"}     # the regions whose words are kept
 MIN_LAYER_CHARS = 30                                 # fewer on a page: it is read as a scan
-NUMBER = re.compile(r"\(\s*([A-Za-z]?\s*\d+(?:\s*[.\-]\s*\d+)*\s*[a-z]?)\s*\)")
+NUMBER = re.compile(r"[(\[]\s*([A-Za-z]?\s*\d+(?:\s*[.\-]\s*\d+)*\s*[a-z]?)\s*[)\]]")   # (3.12) or [3]
+LINE_GAP = 18 * DPI // 200     # blank rows between two lines of an equation (inside one: 1-12 at 200 dpi)
+MAX_TOKENS = 600               # a line of LaTeX is far shorter; a loop stops here
 LATEX_NUMBER = re.compile(r"(?:\\tag\{([^}]*)\}|(?:\\q?quad|\\hfill|~|\\,|\\;|\s)*\(\s*(\d+(?:\.\d+)*[a-z]?)\s*\))\s*$")
 
 
@@ -179,37 +181,169 @@ def detect(models: Models, img) -> list[dict]:
     return kept
 
 
+def split_lines(crop):
+    """Cut a displayed equation into its lines, at the blank bands between them.
+
+    TexTeller sees every equation shrunk to 448 pixels, so a block of five
+    lines loses most of its detail (on the toggle-switch paper one looped,
+    another lost a line). Lines are told apart by the blank rows between
+    them: 24-36 at 200 dpi between lines, at most 12 inside one (sum limits,
+    arrow labels, fraction bars).
+
+    Parameters
+    ----------
+    crop : PIL.Image.Image
+        The equation.
+
+    Returns
+    -------
+    list of PIL.Image.Image
+        Its lines, top to bottom; the crop itself when it has one.
+    """
+    import numpy as np
+    ink = (np.array(crop.convert("L")) < 160).any(axis=1)
+    rows = np.flatnonzero(ink)
+    if len(rows) == 0:
+        return [crop]
+    cuts, start, last = [], rows[0], rows[0]
+    for y in rows[1:]:
+        if y - last - 1 >= LINE_GAP:
+            cuts.append((start, last))
+            start = y
+        last = y
+    cuts.append((start, last))
+    if len(cuts) < 2:
+        return [crop]
+    pad = 4
+    return [crop.crop((0, max(0, a - pad), crop.width, min(crop.height, b + pad + 1))) for a, b in cuts]
+
+
+def looped(tex: str) -> bool:
+    """Tell whether TexTeller got stuck repeating itself.
+
+    Parameters
+    ----------
+    tex : str
+        Its LaTeX.
+
+    Returns
+    -------
+    bool
+        True when one stretch of 12 characters or more comes back four times
+        in a row, or the LaTeX is longer than any real line.
+    """
+    return len(tex) > 1500 or re.search(r"(.{12,120}?)\1{3,}", tex) is not None
+
+
+def unwrap(tex: str, command: str, args: int) -> str:
+    """Replace ``\\command[opt]{a}{b}`` by its last argument (``b``).
+
+    Parameters
+    ----------
+    tex : str
+        LaTeX.
+    command : str
+        The command, without its backslash.
+    args : int
+        How many braced arguments it takes.
+
+    Returns
+    -------
+    str
+        The LaTeX with every use of the command replaced.
+    """
+    out, i = [], 0
+    pattern = re.compile(r"\\" + command + r"(?![A-Za-z])\s*(\[[^\]]*\])?\s*")
+    while (m := pattern.search(tex, i)):
+        out.append(tex[i:m.start()])
+        j, last = m.end(), ""
+        for _ in range(args):
+            if j >= len(tex) or tex[j] != "{":
+                break
+            depth, k = 0, j
+            while k < len(tex):
+                depth += {"{": 1, "}": -1}.get(tex[k], 0)
+                if depth == 0:
+                    break
+                k += 1
+            last, j = tex[j + 1:k], k + 1
+            while j < len(tex) and tex[j] == " ":
+                j += 1
+        out.append(last.strip().strip("$").strip())
+        i = j
+    return "".join(out) + tex[i:]
+
+
+def tidy(tex: str) -> str:
+    """Clean what TexTeller writes so the LaTeX renders anywhere (KaTeX, MathJax, Neorg's @math).
+
+    Box commands it copies from its training data (``\\raisebox``,
+    ``\\scalebox``, ``\\smash``, ``\\hskip``) go, ``\\mbox{\\boldmath$x$}``
+    becomes ``\\boldsymbol{x}``, and ``split`` (which only works inside a
+    display environment) becomes ``aligned``.
+
+    Parameters
+    ----------
+    tex : str
+        TexTeller's LaTeX.
+
+    Returns
+    -------
+    str
+        The same maths, cleaner.
+    """
+    tex = re.sub(r"^\\\[\s*|\s*\\\]$|^\$\$\s*|\s*\$\$$", "", re.sub(r"\s+", " ", tex).strip())
+    tex = re.sub(r"\\mbox\{\s*\\boldmath\s*\$([^$]*)\$\s*\}", r"\\boldsymbol{\1}", tex)
+    for _ in range(6):                      # boxes come nested inside boxes
+        before = tex
+        for command, args in (("raisebox", 2), ("scalebox", 2), ("smash", 1)):
+            tex = unwrap(tex, command, args)
+        if tex == before:
+            break
+    tex = re.sub(r"\\hskip\s*-?[\d.]+\s*(pt|em|ex|mu)", " ", tex)
+    tex = tex.replace("{split}", "{aligned}")
+    return re.sub(r"\s+", " ", tex).strip()
+
+
 def latex_of(models: Models, crops: list) -> list[str]:
-    """Read displayed equations with TexTeller.
+    """Read displayed equations (or their lines) with TexTeller.
+
+    A reading that loops is tried once more with repeats forbidden; if it
+    still loops it is dropped, and the equation is shown as its picture only.
 
     Parameters
     ----------
     models : Models
         The models.
     crops : list of PIL.Image.Image
-        The equations, cut from the page with a small margin.
+        The equations or lines, cut from the page with a small margin.
 
     Returns
     -------
     list of str
-        LaTeX for each, in order (empty when TexTeller fails on one).
+        LaTeX for each, in order (empty when it couldn't be read).
     """
     import numpy as np
     from texteller import img2latex
     model, tok = models.math()
+
+    def read(images: list, **kw) -> list[str]:
+        try:
+            return img2latex(model, tok, images, keep_style=True, max_tokens=MAX_TOKENS, **kw)
+        except Exception as e:   # one odd crop shouldn't lose the page: read them one by one
+            if len(images) == 1:
+                log(f"  TexTeller: {e}")
+                return [""]
+            return [r for im in images for r in read([im], **kw)]
+
     out: list[str] = []
     for i in range(0, len(crops), 8):
-        batch = [np.array(c.convert("RGB")) for c in crops[i:i + 8]]
-        try:
-            out += img2latex(model, tok, batch, keep_style=True)
-        except Exception as e:   # one odd crop shouldn't lose the page: read them one by one
-            log(f"  TexTeller on a batch: {e}; one by one")
-            for b in batch:
-                try:
-                    out += img2latex(model, tok, [b], keep_style=True)
-                except Exception:
-                    out.append("")
-    return [re.sub(r"^\\\[\s*|\s*\\\]$|^\$\$\s*|\s*\$\$$", "", re.sub(r"\s+", " ", s).strip()) for s in out]
+        out += read([np.array(c.convert("RGB")) for c in crops[i:i + 8]])
+    for i, tex in enumerate(out):
+        if looped(tex):
+            again = read([np.array(crops[i].convert("RGB"))], no_repeat_ngram_size=8)[0]
+            out[i] = "" if looped(again) else again
+    return [tidy(t) for t in out]
 
 
 # ---------------------------------------------------------------- geometry
@@ -723,12 +857,23 @@ def read_page(pdf: Path, doc, i: int, models: Models) -> dict:
         pad = 4
         crops = [img.crop((max(0, int(e["box"][0] * W) - pad), max(0, int(e["box"][1] * H) - pad),
                            min(W, int(e["box"][2] * W) + pad), min(H, int(e["box"][3] * H) + pad))) for e in equations]
-        for e, tex in zip(equations, latex_of(models, crops)):
-            m = LATEX_NUMBER.search(tex)
-            if m and tex[:m.start()].strip():
-                e["number"] = (m.group(1) or m.group(2)).strip()
-                tex = tex[:m.start()].strip()
-            e["latex"] = tex
+        lines = [split_lines(c) for c in crops]
+        flat = iter(latex_of(models, [l for ls in lines for l in ls]))
+        for e, ls in zip(equations, lines):
+            texs = []
+            for tex in (next(flat) for _ in ls):
+                m = LATEX_NUMBER.search(tex)
+                if m and tex[:m.start()].strip():         # a number at a line's end is the equation's
+                    e.setdefault("number", (m.group(1) or m.group(2)).strip())
+                    tex = tex[:m.start()].strip()
+                texs.append(tex)
+            if any(not t for t in texs):
+                e["unread"] = True                        # shown as its picture only
+                texs = [t for t in texs if t]
+            if len(texs) > 1:
+                e["latex"] = r"\begin{gathered} " + r" \\ ".join(texs) + r" \end{gathered}"
+            elif texs:
+                e["latex"] = texs[0]
         attach_numbers(numbers, equations)
     attach_captions([b for b in blocks if b["kind"] == "caption"], [b for b in blocks if b["kind"] in ("figure", "table")])
 
@@ -738,7 +883,7 @@ def read_page(pdf: Path, doc, i: int, models: Models) -> dict:
     out = []
     for b in ordered:
         o = dict(k=b["k"], kind=b["kind"], box=rounded(b["box"]))
-        for key in ("text", "lines", "latex", "number"):
+        for key in ("text", "lines", "latex", "number", "unread"):
             if b.get(key):
                 o[key] = b[key]
         if "_caption" in b:
@@ -844,6 +989,21 @@ def write_atomic(dest: Path, data: dict) -> None:
     """
     tmp = dest.parent / f".syncthing.{dest.name}.tmp"
     tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+    os.replace(tmp, dest)
+
+
+def write_atomic_text(dest: Path, text: str) -> None:
+    """Write a text file so that no reader (Syncthing included) ever sees half of it.
+
+    Parameters
+    ----------
+    dest : Path
+        The file.
+    text : str
+        What goes in it.
+    """
+    tmp = dest.parent / f".syncthing.{dest.name}.tmp"
+    tmp.write_text(text)
     os.replace(tmp, dest)
 
 
