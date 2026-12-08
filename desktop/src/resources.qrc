@@ -1,0 +1,14 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="TabLabel.qml">TabLabel.qml</file>
+        <file alias="SectionTitle.qml">SectionTitle.qml</file>
+        <file alias="HelpOverlay.qml">HelpOverlay.qml</file>
+        <file alias="SearchPage.qml">SearchPage.qml</file>
+        <file alias="MapPage.qml">MapPage.qml</file>
+        <file alias="CommunityMap.qml">CommunityMap.qml</file>
+        <file alias="InboxPage.qml">InboxPage.qml</file>
+        <file alias="BooxPage.qml">BooxPage.qml</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+    </qresource>
+</RCC>

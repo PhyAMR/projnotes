@@ -277,6 +277,58 @@ notes-boox check            # what doesn't match: shelf entries, handwriting on 
   and Before/After pages stay on the Boox; the sheet marks where they are.
   `notes-boox check` reports any ink that reaches the laptop.
 
+## Folio (the desktop app)
+
+[`desktop/`](desktop/README.md) is a desktop app over all of this, in one
+window: search as you type, a calm map of the projects and the tags they share
+(one dot per project instead of a dot per file), the filing inbox, and the
+Boox's reading and questions. It asks the commands below for their data
+(`notes-search`, `notes-map --app-json`, `notes-file --json`, `notes-boox --json`)
+and opens notes with `notes-open`, so the rules stay here. Install it with
+`desktop/bin/install` (needs sudo, for pacman).
+
+## Search (notes-search)
+
+One search for everything: your notes in `~/notes` (Boox sheets included), the
+course notes and books in `~/Master`, `~/Work` and `~/code`, and the reading
+PDFs page by page, about 65,000 passages. It finds by meaning as well as by
+words, and forgives typos:
+
+```bash
+notes-search why are large ecosystems unstable    # May's book p. 250, your PMLS chapter, Allesina's papers
+notes-search teleportaion protocl                 # searched for: teleportation protocol
+notes-search --in infinf --pdf conditional entropy
+notes-search setup                                # once: ~150 MB in ~/.local/share/notes-search
+```
+
+The notes search (`Super+Alt+N`, or `<leader>Pn` in Neovim) opens on it: type,
+and the passages come as you type, best files first. A text hit opens at its
+line, a PDF hit in the viewer at its page. `<C-t>` switches to titles and
+headings (notes-index, with its `#tag @area` filters), `<C-g>` to grep, `<C-s>`
+back. A query that starts with a filter (`Super+Alt+H`'s `+guide `) opens in titles.
+
+- **Words:** SQLite full-text search (BM25). Word forms and accents are folded
+  and headings count double. A word your notes don't have also matches the
+  closest words they do have, most common first.
+- **Meaning:** [potion-retrieval-32M](https://huggingface.co/minishlab/potion-retrieval-32M)
+  (model2vec, MIT), static word vectors distilled from a sentence model and
+  tuned for retrieval. It is a lookup and a dot product, not a neural network
+  running at query time, and nothing generates text.
+- The two rankings are fused. A passage in two copies of the same text (a
+  `notes` and a `notes-colored` folder) counts once.
+
+On 23 paraphrased questions about your course chapters, the right chapter came
+first 13 times and in the top five 20 times; words alone managed 11 and 17. A
+transformer model (e5-small) did no better and indexed 4,000 times slower on
+this laptop. Spanish and Italian questions rank lower than English ones.
+
+Of a file and what is made from it (a `.qmd` and its `.tex`, a notebook and its
+PDF, a PDF and its Markdown conversion) only the source is searched, and only
+the source is on the map. `notes-search-index.timer` updates the index every 20
+minutes, reading only changed files again (the first run took 140 s). Queries go
+to a small server (`notes-search.socket`) that systemd starts on the first one,
+answers in about 0.1 s, and exits after 30 idle minutes.
+
 ## Reading the PDFs (notes-ocr)
 
 Every PDF on the shelf is read once on the laptop, and what was read goes to
@@ -377,6 +429,9 @@ notes-phone convert [--wait] | ocr <img>…    captures → inbox notes; try OCR
 notes-phone ocr-setup                        install OCRia-nano-1 for photo OCR (else Tesseract)
 notes-boox [questions [WHICH] | check]       what the Boox wrote: reading, questions, reviews
 notes-ocr [setup | all | run PDF | show SLUG [PAGE]]   read shelf PDFs: layout, text, equations
+notes-search WORDS… [--in C] [--pdf|--notes] | setup | index | status   search by meaning and words
+notes-open FILE [--line N | --page N]        a note in the projnotes Neovim, a PDF in the viewer
+folio [map | inbox | boox]                   the desktop app (desktop/)
 project new | adopt | delete | promote | validate | archive | dormant   (legacy)
 journal-today                                today's journal (unsaved until you write it)
 journal-draft [date]                         a day's entry as it starts (template + carried tasks)
@@ -403,4 +458,4 @@ which `notes-phone ocr-setup` downloads and this repository doesn't ship, has
 its own license (OCRia-nano-1 Model License, based on Open RAIL-M): free for
 personal and research use; liteparse is Apache-2.0. `notes-ocr setup` downloads
 DocLayout-YOLO (code AGPL-3.0, weights Apache-2.0) and TexTeller (Apache-2.0);
-this repository ships neither.
+this repository ships neither. `notes-search setup` downloads potion-retrieval-32M (MIT).

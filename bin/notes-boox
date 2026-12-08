@@ -5,6 +5,7 @@
   notes-boox questions [WHICH]     open questions (WHICH: a community or a source slug)
   notes-boox questions --all       every question, with its state and next review
   notes-boox check                 what doesn't match between the Boox's data and the laptop
+  notes-boox --json                all of it as one JSON object (the folio app reads it)
 
 Read only: the Boox app writes its notes next to each shelved PDF
 (~/notes/<project>/boox/), _boox/review.tsv and inbox/phone, and nothing on the
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import sys
 from pathlib import Path
 
@@ -150,8 +152,42 @@ def check() -> None:
     sys.exit(1)
 
 
+def as_json() -> None:
+    """Print the sources, their questions and the review state as one JSON object."""
+    s = boox.summary()
+    log = boox.review_log()
+    due = {q.id for _, q, _ in s.due}
+
+    def pdf_of(x: boox.Source) -> str:
+        copy = ns.NOTES / x.community / "boox" / f"{x.slug}.pdf"
+        return str(copy if copy.exists() else ns.expand(x.original)) if (copy.exists() or x.original) else ""
+
+    def item(x: boox.Source, q: boox.Item) -> dict:
+        d = dict(id=q.id, source=x.slug, kind=q.kind, page=q.page, where=q.where, text=q.label,
+                 handwritten=not q.text, passage=q.passage, created=q.created[:10], status=q.status,
+                 answered=q.answered, due=q.id in due)
+        if q.is_question and q.status == "answered":
+            plan = boox.plan(q, log.get(q.id, []))
+            d.update(next_review=plan.due, known=plan.known)
+        return d
+
+    out = dict(
+        sources=[dict(slug=x.slug, title=x.title, community=x.community, on_shelf=x.on_shelf, pages=x.pages,
+                      last_page=x.last_page, visited=x.visited, highlights=x.highlights, before=x.before,
+                      after=x.after, synced=x.synced, sheet=str(x.sheet) if x.sheet.exists() else "",
+                      pdf=pdf_of(x), card=str(ns.NOTES / x.card) if x.card else "",
+                      items=[item(x, q) for q in sorted(x.items, key=lambda i: (i.page, i.created))])
+                 for x in sorted(s.sources, key=lambda x: (-x.synced, x.title))],
+        open=len(s.open), due=len(s.due), answered=s.answered, known=s.known, next_due=s.next_due,
+        per_day=boox.PER_DAY, problems=boox.problems())
+    print(json.dumps(out, ensure_ascii=False))
+
+
 def main() -> None:
     """Parse the command line and run the command."""
+    if sys.argv[1:] == ["--json"]:
+        as_json()
+        return
     ap = argparse.ArgumentParser(prog="notes-boox", description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd")
     q = sub.add_parser("questions")

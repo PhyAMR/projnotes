@@ -17,8 +17,12 @@ or the Trash. "Later" snoozes an item for one day, once.
   notes-file --arrived       watcher: notify, and open the window for new PDFs
   notes-file --mark-seen     treat what waits now as already notified (install)
   notes-file --daily         timer: open the window if anything waits
-  notes-file --file PATH --community SLUG [--kind K] [--tags "a, b"] [--name N] [--card]
-                             file without asking (scripts, tests)
+  notes-file --file PATH --community SLUG [--kind K] [--tags "a, b"] [--name N] [--title T] [--card]
+                             file without asking (scripts, tests, the folio app)
+  notes-file --json          the queue with what is guessed for each item, the
+                             communities, kinds and tag vocabulary (folio reads it)
+  notes-file --trash PATH    move one item to the Trash (a note's photos too)
+  notes-file --later PATH    snooze one item until tomorrow (once)
 
 The window never opens during a study-pomodoro focus block.
 NOTES_FILE_DRY=1 prints notifications and windows instead (tests).
@@ -577,6 +581,37 @@ def arrived() -> None:
         open_window([])
 
 
+def queue_json() -> None:
+    """Print the queue, with each item's preview and guesses, as one JSON object."""
+    items = []
+    snoozes = ns.snoozes()
+    for it in ns.queue():
+        p = it.path
+        d = dict(path=str(p), kind=it.kind, name=p.name, title=p.stem, preview="", guess="", tags=[],
+                 pdf_kind="", file_name="", meta="", can_later=snoozes.get(str(p), {}).get("times", 0) == 0,
+                 mtime=p.stat().st_mtime)
+        if it.kind == "pdf":
+            info = pdftags.tag_one(p)
+            text = subprocess.run(["pdftotext", "-l", "1", "-layout", str(p), "-"], capture_output=True,
+                                  text=True, errors="replace").stdout
+            hint = ns.community_for(p)
+            d.update(title=info.get("title") or p.stem, tags=info.get("tags") or [], pdf_kind=guess_kind(info, p),
+                     file_name=suggest_name(info, p), guess=hint.slug if hint else "",
+                     preview="\n".join(l.strip() for l in text.splitlines() if l.strip())[:1500],
+                     meta=" · ".join(str(m) for m in (info.get("author"), info.get("year"),
+                                                     f"{info.get('pages', '?')} pages",
+                                                     f"arXiv {info['arxiv']}" if info.get("arxiv") else "",
+                                                     f"doi {info['doi']}" if info.get("doi") else "") if m))
+        elif it.kind == "note" or (it.kind == "text" and p.suffix == ".norg"):
+            body = [l for l in note_body(p) if l.strip()]
+            d.update(title=default_title(p), preview="\n".join(body[:40]), guess=source_community(p),
+                     meta="captured from " + ns.read_meta(p)["source"] if ns.read_meta(p).get("source") else "")
+        items.append(d)
+    coms = [dict(slug=c.slug, label=c.short, title=c.title, status=c.status, kind=c.kind) for c in ns.communities()]
+    print(json.dumps(dict(items=items, communities=coms, pdf_kinds=PDF_KINDS, vocabulary=ns.vocabulary()),
+                     ensure_ascii=False))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("--window", action="store_true")
@@ -592,6 +627,10 @@ def main() -> None:
     ap.add_argument("--tags", default="")
     ap.add_argument("--name")
     ap.add_argument("--card", action="store_true")
+    ap.add_argument("--title")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--trash")
+    ap.add_argument("--later")
     ap.add_argument("-h", "--help", action="store_true")
     a = ap.parse_args()
 
@@ -600,6 +639,23 @@ def main() -> None:
         return
     if a.count:
         print(len(ns.queue()))
+        return
+    if a.json:
+        queue_json()
+        return
+    if a.trash or a.later:
+        p = ns.expand(a.trash or a.later).resolve()
+        if p not in {i.path.resolve() for i in ns.queue(include_snoozed=True)}:
+            sys.exit(f"not waiting to be filed: {ns.tilde(p)}")
+        if a.later:
+            if ns.snoozes().get(str(p), {}).get("times", 0) > 0:
+                sys.exit("already snoozed once: file it or trash it")
+            ns.snooze(p)
+        elif p.suffix == ".norg":
+            trash_note(p)
+        else:
+            ns.trash(p)
+        print(f"{'snoozed until tomorrow' if a.later else 'moved to the Trash'}: {ns.tilde(p)}")
         return
     if a.arrived:
         arrived()
@@ -625,7 +681,7 @@ def main() -> None:
             info = pdftags.tag_one(p)
             dest = file_pdf(p, community, a.kind, tags or info.get("tags") or [], a.name or suggest_name(info, p), info, a.card)
         else:
-            dest = file_note(p, community, default_title(p), tags)
+            dest = file_note(p, community, a.title or default_title(p), tags)
         print(dest)
         subprocess.run([sys.executable, str(Path(__file__).with_name("notes-communities"))], check=False)
         return

@@ -261,19 +261,23 @@ class Community:
 
 
 def communities() -> list[Community]:
-    """List the community files in ~/notes.
+    """List the community files in ~/notes, but not those of excluded folders.
 
     Returns
     -------
     list of Community
         Active first, then dormant, then archived; by slug within each.
     """
+    import corpus  # here, not at the top: corpus is stdlib only, but notesys must import cheaply
+    skip = corpus.excluded()
     out = []
     for f in sorted(NOTES.glob("*/index.norg")):
         m = read_meta(f)
         if m.get("type") != "community":
             continue
         p = expand(m["path"]) if m.get("path") else None
+        if p and corpus.is_excluded(p, skip):
+            continue   # its folder is left out (~/notes/_tags/exclude.txt): so is the community
         out.append(Community(slug=f.parent.name, file=f, title=m.get("title", f.parent.name),
                        kind=m.get("kind", "topic"), status=m.get("status", "active"),
                        path=p, tags=as_list(m.get("categories", ""))))

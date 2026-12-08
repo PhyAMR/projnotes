@@ -4,6 +4,11 @@
   notes-map            rebuild the map (and the PDF keyword cache, incrementally)
   notes-map --open     rebuild, then open it in the browser
   notes-map --no-scan  rebuild without re-reading PDFs (fast)
+  notes-map --app-json the projects map for the folio app, as JSON: one node per
+                       community, linked by the tags they share, laid out
+  notes-map --app-json --community SLUG
+                       one community's own map: its topics (tags) laid out by how
+                       often they meet, each file among the topics it carries
 
 Nodes: the knowledge files of ~/Master, ~/Work, ~/code and ~/notes (lib/corpus.py),
 the tags that activate them (lib/tagstore.py), the communities they live in
@@ -160,7 +165,223 @@ def build(scan=True):
     return dict(nodes=list(nodes.values()), edges=edges, stats=stats, tag_count=tag_count)
 
 
+FILE_KINDS = {"note", "chapter", "markdown", "latex", "notebook", "pdf", "code"}
+
+
+def layout(ids: list[str], links: list[dict], iterations: int = 600) -> dict[str, list[float]]:
+    """Place the communities with a force layout (Fruchterman-Reingold), the same way every time.
+
+    Linked communities pull together by the weight of their link, all push
+    apart; the start is a circle in a fixed order, so the map doesn't move
+    between runs unless the links change.
+
+    Parameters
+    ----------
+    ids : list of str
+        Community ids, in a stable order.
+    links : list of dict
+        ``{"a", "b", "w"}``.
+    iterations : int
+        Steps.
+
+    Returns
+    -------
+    dict
+        Each id to ``[x, y]`` in 0..1.
+    """
+    import math
+    n = len(ids)
+    if not n:
+        return {}
+    pos = {c: [math.cos(2 * math.pi * i / n), math.sin(2 * math.pi * i / n)] for i, c in enumerate(ids)}
+    k = math.sqrt(4.0 / n)
+    wmax = max((l["w"] for l in links), default=1)
+    t = 0.3
+    for _ in range(iterations):
+        disp = {c: [0.0, 0.0] for c in ids}
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                dx, dy = pos[a][0] - pos[b][0], pos[a][1] - pos[b][1]
+                d = max(1e-3, math.hypot(dx, dy))
+                f = k * k / d
+                disp[a][0] += dx / d * f; disp[a][1] += dy / d * f
+                disp[b][0] -= dx / d * f; disp[b][1] -= dy / d * f
+        for l in links:
+            a, b = l["a"], l["b"]
+            dx, dy = pos[a][0] - pos[b][0], pos[a][1] - pos[b][1]
+            d = max(1e-3, math.hypot(dx, dy))
+            f = d * d / k * (0.3 + l["w"] / wmax)
+            disp[a][0] -= dx / d * f; disp[a][1] -= dy / d * f
+            disp[b][0] += dx / d * f; disp[b][1] += dy / d * f
+        for c in ids:
+            dx, dy = disp[c]
+            d = max(1e-9, math.hypot(dx, dy))
+            pos[c][0] += dx / d * min(d, t) - 0.01 * pos[c][0]   # a little gravity keeps loners on the map
+            pos[c][1] += dy / d * min(d, t) - 0.01 * pos[c][1]
+        t = max(0.002, t * 0.992)
+    xs, ys = [p[0] for p in pos.values()], [p[1] for p in pos.values()]
+    sx, sy = (max(xs) - min(xs)) or 1, (max(ys) - min(ys)) or 1
+    return {c: [round(0.07 + 0.86 * (p[0] - min(xs)) / sx, 4), round(0.08 + 0.84 * (p[1] - min(ys)) / sy, 4)]
+            for c, p in pos.items()}
+
+
+def app_json() -> dict:
+    """Build the projects map: communities, the tags they share, a layout.
+
+    Files and folders stay out: a community lists its files when it is
+    opened. Two communities are linked by the tags both use; each keeps its
+    three strongest links, so the map stays readable.
+
+    Returns
+    -------
+    dict
+        ``{"communities": [...], "links": [{"a", "b", "w", "tags"}], "built"}``.
+    """
+    g = build(scan=False)
+    tagc: dict[str, Counter] = defaultdict(Counter)
+    kinds: dict[str, Counter] = defaultdict(Counter)
+    files: dict[str, list] = defaultdict(list)
+    for n in g["nodes"]:
+        if n["kind"] in FILE_KINDS and n.get("community") and not n.get("unfiled"):
+            c = n["community"]
+            kinds[c][n["kind"]] += 1
+            tagc[c].update(n.get("tags", []))
+            files[c].append(n)
+    coms = [n for n in g["nodes"] if n["kind"] == "community" and n["id"] != "queue" and kinds.get(n["id"])]
+    ids = [n["id"] for n in coms]
+    spread = Counter(t for c in ids for t in tagc[c])
+    generic = {t for t, k in spread.items() if k > max(4, len(ids) // 2)}   # a tag everyone has links nothing
+    pairs = []
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            shared = [(t, min(tagc[a][t], tagc[b][t])) for t in tagc[a].keys() & tagc[b].keys() if t not in generic]
+            if shared:
+                shared.sort(key=lambda x: -x[1])
+                pairs.append(dict(a=a, b=b, w=sum(w for _, w in shared), tags=[t for t, _ in shared[:6]]))
+    keep = set()
+    for c in ids:
+        mine = sorted((p for p in pairs if c in (p["a"], p["b"])), key=lambda p: -p["w"])[:3]
+        keep.update((p["a"], p["b"]) for p in mine)
+    links = [p for p in pairs if (p["a"], p["b"]) in keep]
+    pos = layout(ids, links)
+    palette = {f"--c{i}": i - 1 for i in range(1, 9)}
+    out = []
+    for n in coms:
+        c = n["id"]
+        recent = sorted(files[c], key=lambda f: f.get("age", 0))[:12]
+        out.append(dict(id=c, slug=c.split(":", 1)[1], label=n["label"], title=n["title"], kind=n["htype"],
+                        status=n["status"], hub=str(ns.expand(n["path"])) if n["path"] else "",
+                        nohub=n.get("nohub", False), size=sum(kinds[c].values()),
+                        age=n.get("age", 0), colour=palette.get(n.get("cc"), -1), x=pos[c][0], y=pos[c][1],
+                        kinds=dict(kinds[c]), tags=tagc[c].most_common(12),
+                        recent=[dict(title=f["label"], path=str(ns.expand(f["path"])), kind=f["kind"], age=f.get("age", 0))
+                                for f in recent]))
+    return dict(communities=out, links=links, generic=sorted(generic), built=g["stats"]["built"])
+
+
+def community_json(slug: str) -> dict:
+    """Build one community's map: its topics, and its files placed among them.
+
+    The community's most used tags (at least two files each, 24 at most) are
+    laid out by how often they share a file. Each tagged file goes to the
+    middle of its topics, on a small spiral with the files that have the same
+    topics, so files on one subject gather; files without those tags go on an
+    outer ring, by folder. Code stays out.
+
+    Parameters
+    ----------
+    slug : str
+        The community.
+
+    Returns
+    -------
+    dict
+        ``{"community", "label", "title", "topics": [{"tag", "n", "x", "y"}],
+        "topic_links": [{"a", "b", "w"}], "files": [{"id", "title", "path",
+        "kind", "folder", "tags", "x", "y", "placed", "age"}], "links": [[i, j]]}``.
+    """
+    import hashlib
+    import math
+    from itertools import combinations
+    g = build(scan=False)
+    cid = f"community:{slug}"
+    com = next((n for n in g["nodes"] if n["id"] == cid), None)
+    if not com:
+        sys.exit(f"no community {slug!r} (notes-map --app-json lists them)")
+    files = [n for n in g["nodes"] if n.get("community") == cid and n["kind"] in FILE_KINDS - {"code"}
+             and not n.get("unfiled")]
+    root = next((str(c.root) for c in corpus.community_roots() if c.slug == slug), "")
+    mine_dir = str(ns.NOTES / slug)
+    tagc = Counter(t for f in files for t in f.get("tags", []))
+    topics = [t for t, n in tagc.most_common(24) if n >= 2]
+    co: Counter = Counter()
+    for f in files:
+        for a, b in combinations(sorted(t for t in f.get("tags", []) if t in topics), 2):
+            co[(a, b)] += 1
+    topic_links = [dict(a=a, b=b, w=w) for (a, b), w in co.items()]
+    pos = layout(topics, topic_links, iterations=400)
+    # Labels are wide and short: push apart any two whose labels would overlap, mostly up and down.
+    for _ in range(200):
+        moved = False
+        for i, a in enumerate(topics):
+            for b in topics[i + 1:]:
+                dx, dy = pos[b][0] - pos[a][0], pos[b][1] - pos[a][1]
+                wide = 0.006 * (len(a) + len(b)) / 2 + 0.02
+                if abs(dx) < wide and abs(dy) < 0.045:
+                    push = (0.045 - abs(dy)) / 2 + 0.002
+                    sy = 1 if dy >= 0 else -1
+                    pos[a][1] -= sy * push; pos[b][1] += sy * push
+                    moved = True
+        if not moved:
+            break
+    for t in topics:
+        pos[t] = [min(0.9, max(0.1, pos[t][0])), min(0.92, max(0.08, pos[t][1]))]
+    # files with the same topics share a spiral around the middle of those topics
+    groups: dict[tuple, list] = defaultdict(list)
+    loose = []
+    for f in files:
+        mine = tuple(sorted(t for t in f.get("tags", []) if t in topics))
+        (groups[mine] if mine else loose).append(f)
+    out, index = [], {}
+    golden = math.pi * (3 - math.sqrt(5))
+    for mine, fs in groups.items():
+        cx = sum(pos[t][0] for t in mine) / len(mine)
+        cy = sum(pos[t][1] for t in mine) / len(mine)
+        for k, f in enumerate(sorted(fs, key=lambda f: f["path"])):
+            r = 0.012 * math.sqrt(k + 0.5) if len(fs) > 1 else 0.0
+            out.append((f, cx + r * math.cos(k * golden), cy + r * math.sin(k * golden), True))
+    loose.sort(key=lambda f: f["path"])
+    for k, f in enumerate(loose):
+        a = 2 * math.pi * k / max(1, len(loose)) - math.pi / 2
+        out.append((f, 0.5 + 0.47 * math.cos(a), 0.5 + 0.46 * math.sin(a), False))
+    rows = []
+    for i, (f, x, y, placed) in enumerate(out):
+        p = str(ns.expand(f["path"]))
+        if p.startswith(mine_dir + os.sep):
+            folder = "my notes"
+        elif root and p.startswith(root + os.sep):
+            rel = os.path.relpath(os.path.dirname(p), root)
+            folder = "" if rel == "." else "/".join(rel.split(os.sep)[:2])
+        else:
+            folder = ""
+        index[f["id"]] = i
+        rows.append(dict(id=f["id"], title=f["label"], path=p, kind=f["kind"], age=f.get("age", 0),
+                         folder=folder, tags=f.get("tags", []),
+                         x=round(min(0.98, max(0.02, x)), 4), y=round(min(0.98, max(0.02, y)), 4), placed=placed))
+    links = sorted({tuple(sorted((index[e["source"]], index[e["target"]]))) for e in g["edges"]
+                    if e["kind"] == "link" and e["source"] in index and e["target"] in index})
+    return dict(community=slug, label=com["label"], title=com["title"],
+                topics=[dict(tag=t, n=tagc[t], x=pos[t][0], y=pos[t][1]) for t in topics],
+                topic_links=topic_links, files=rows, links=[list(l) for l in links])
+
+
 def main():
+    if "--app-json" in sys.argv:
+        if "--community" in sys.argv:
+            print(json.dumps(community_json(sys.argv[sys.argv.index("--community") + 1]), ensure_ascii=False))
+        else:
+            print(json.dumps(app_json(), ensure_ascii=False))
+        return
     g = build(scan="--no-scan" not in sys.argv)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     blob = json.dumps(g, ensure_ascii=False).replace("</", "<\\/")
