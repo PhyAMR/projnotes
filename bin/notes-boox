@@ -176,6 +176,7 @@ def as_json() -> None:
                       last_page=x.last_page, visited=x.visited, highlights=x.highlights, before=x.before,
                       after=x.after, synced=x.synced, sheet=str(x.sheet) if x.sheet.exists() else "",
                       pdf=pdf_of(x), card=str(ns.NOTES / x.card) if x.card else "",
+                      ink=str(ink) if (ink := ns.NOTES / x.community / "boox" / f"{x.slug}.ink.norg").exists() else "",
                       items=[item(x, q) for q in sorted(x.items, key=lambda i: (i.page, i.created))])
                  for x in sorted(s.sources, key=lambda x: (-x.synced, x.title))],
         open=len(s.open), due=len(s.due), answered=s.answered, known=s.known, next_due=s.next_due,

@@ -1,8 +1,10 @@
 [Unit]
-Description=Carry on reading shelf PDFs after a restart
+Description=Carry on reading shelf PDFs after a restart, and read new ink from the Boox
 
 [Timer]
 OnBootSec=15min
+# and every 15 minutes: new ink from the Boox is read (cheap when nothing changed)
+OnUnitActiveSec=15min
 
 [Install]
 WantedBy=timers.target

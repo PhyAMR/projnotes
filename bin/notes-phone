@@ -54,8 +54,10 @@ STIGNORE = """// Syncthing ignore list for ~/notes (laptop side; written by note
 // The Boox gets its shelf (the PDFs in <project>/boox/) and writes its notes next
 // to them, _boox/ (review log, state) and inbox/phone (captures). Everything else
 // stays on the laptop. Its handwriting stays on the Boox: ink folders and pen
-// pages are never taken in. First match wins; each pattern covers what is below it.
+// pages are never taken in. What the laptop reads from that ink (<slug>.ink.norg)
+// stays on the laptop too. First match wins; each pattern covers what is below it.
 /*/boox/ink
+/*/boox/*.ink.norg
 /_boox/ink
 /inbox/phone/*.png
 !/*/boox
@@ -248,32 +250,75 @@ def boox_devices() -> list[str]:
     return [d["deviceID"] for d in (f or {}).get("devices", []) if d["deviceID"] != me]
 
 
+def ink_folder() -> dict | None:
+    """Find the handwriting backup's folder: the one kept in INK_DIR, whatever its ID.
+
+    Returns
+    -------
+    dict or None
+        Its Syncthing config, or None when there is none.
+    """
+    for f in api("GET", "/rest/config/folders") or []:
+        if Path(f["path"]).expanduser().resolve() == INK_DIR.resolve():
+            return f
+    return None
+
+
+def ink_offer(devices: list[str]) -> str | None:
+    """Find a folder the Boox offers as its handwriting (labelled "boox-ink").
+
+    Setting the folder up on the Boox by hand gives it an ID of its own, so it
+    arrives as an offer instead of joining the laptop's "boox-ink".
+
+    Parameters
+    ----------
+    devices : list of str
+        The Boox's device IDs.
+
+    Returns
+    -------
+    str or None
+        The offered folder's ID.
+    """
+    for fid, o in (api("GET", "/rest/cluster/pending/folders") or {}).items():
+        for dev, info in (o.get("offeredBy") or {}).items():
+            if dev in devices and (info.get("label") or "").lower().startswith("boox-ink"):
+                return fid
+    return None
+
+
 def backup() -> None:
-    """Share the folder "boox-ink" with the Boox: its handwriting, backed up here, receive only."""
+    """Share the handwriting backup with the Boox: its _ink folder, received here, receive only.
+
+    When the Boox offers its own folder for it (made by hand on the Boox, so
+    with an ID of its own), that folder is taken instead, at the same place.
+    """
     if not running():
         sys.exit("Syncthing isn't running: notes-phone setup")
     devices = boox_devices()
     if not devices:
         sys.exit("No Boox yet: notes-phone pair")
     INK_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        f = api("GET", f"/rest/config/folders/{INK_ID}")
-    except urllib.error.HTTPError as e:
-        if e.code != 404:
-            raise
+    f, offer = ink_folder(), ink_offer(devices)
+    if offer and f and f["id"] != offer:
+        api("DELETE", f"/rest/config/folders/{f['id']}")   # its files and .stversions stay where they are
+        print(f"took the Boox's folder {offer} as the backup, in place of \"{f['id']}\"")
+        f = None
+    if f is None:
         f = api("GET", "/rest/config/defaults/folder")
-        f.update(id=INK_ID, label="boox-ink (handwriting backup)", path=str(INK_DIR), type="receiveonly",
+        f.update(id=offer or INK_ID, label="boox-ink (handwriting backup)", path=str(INK_DIR), type="receiveonly",
                  fsWatcherEnabled=True,
                  versioning={"type": "trashcan", "params": {"cleanoutDays": "0"},  # 0: never cleaned out
                              "cleanupIntervalS": 3600, "fsPath": "", "fsType": "basic"})
     have = {d["deviceID"] for d in f.get("devices", [])}
     f["devices"] = f.get("devices", []) + [{"deviceID": d, "introducedBy": "", "encryptionPassword": ""}
                                            for d in devices if d not in have]
-    api("PUT", f"/rest/config/folders/{INK_ID}", f)
-    print(f"{G}\"{INK_ID}\" is shared with the Boox{X}: receive only, into {ns.tilde(INK_DIR)}; what the "
+    api("PUT", f"/rest/config/folders/{f['id']}", f)
+    print(f"{G}\"{f['id']}\" is shared with the Boox{X}: receive only, into {ns.tilde(INK_DIR)}; what the "
           "Boox deletes is kept in its .stversions for good.")
-    print("On the Boox, accept the folder \"boox-ink\": its folder is _ink inside the notes folder "
-          "(e.g. Internal storage/notes/_ink), and its type \"Send Only\".")
+    if not offer:
+        print("On the Boox, accept the folder \"boox-ink\": its folder is _ink inside the notes folder "
+              "(e.g. Internal storage/notes/_ink), and its type \"Send Only\".")
 
 
 def write_ignores() -> None:
@@ -332,15 +377,18 @@ def status() -> None:
                 state = f"{G}connected{X}" if c.get("connected") else f"{D}offline, last seen {last}{X}"
                 comp = api("GET", f"/rest/db/completion?folder={FOLDER_ID}&device={d}") or {}
                 print(f"  {names.get(d, d[:7])}: {state}, {comp.get('completion', 0):.0f}% in sync")
-            try:
-                ink = api("GET", f"/rest/db/status?folder={INK_ID}")
-                shared = [d["deviceID"] for d in api("GET", f"/rest/config/folders/{INK_ID}")["devices"] if d["deviceID"] != me]
-                accepted = any((api("GET", f"/rest/db/completion?folder={INK_ID}&device={d}") or {}).get("remoteState") == "valid"
-                               for d in shared)
-                print(f"handwriting backup ({ns.tilde(INK_DIR)}): {ink.get('state')}, {ink.get('localFiles')} files"
-                      + ("" if accepted else f" {Y}(not accepted on the Boox yet){X}"))
-            except urllib.error.HTTPError:
+            fi = ink_folder()
+            if fi is None:
                 print(f"{Y}no handwriting backup{X} (notes-phone backup)")
+            else:
+                ink = api("GET", f"/rest/db/status?folder={fi['id']}")
+                shared = [d["deviceID"] for d in fi["devices"] if d["deviceID"] != me]
+                accepted = any((api("GET", f"/rest/db/completion?folder={fi['id']}&device={d}") or {}).get("remoteState") == "valid"
+                               for d in shared)
+                offered = ink_offer(shared) if not accepted else None
+                print(f"handwriting backup ({ns.tilde(INK_DIR)}): {ink.get('state')}, {ink.get('localFiles')} files"
+                      + ("" if accepted else f" {Y}(the Boox offers its own folder: notes-phone backup takes it){X}"
+                         if offered else f" {Y}(not accepted on the Boox yet){X}"))
     print(f"captures waiting to become notes: {len(waiting)}")
     if capture.engine() == "ocria":
         print("OCR: OCRia-nano-1")

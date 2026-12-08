@@ -9,6 +9,7 @@
   notes-ocr run PDF|SLUG [--force] [--pages A-B]
                                      read one now, in the foreground
   notes-ocr show SLUG [PAGE]         print what was read, block by block
+  notes-ocr ink [SLUG] [--force]     read your handwriting on the Boox (all sources, or one)
 
 Each shelved PDF gets <project>/boox/<slug>.layout.json next to it. The laptop
 writes it, Syncthing takes it to the Boox, and the app uses it to select on
@@ -30,6 +31,14 @@ on where it was. The network is blocked while it runs: the models are read
 from ~/.local/share/notes-ocr only, and the YOLO library's usage pings to
 Google Analytics never leave. The PDFs stay: OCR is not exact, and the Boox
 reads the PDF.
+
+Your handwriting is read too, from the Boox's one-way ink backup
+(~/.local/share/boox-ink): what you wrote (TrOCR, maths with TexTeller), and
+what you circled, underlined or pointed at with an arrow, matched with the
+page's layout (lib/inkread.py). It goes to <project>/boox/<slug>.ink.norg, the
+laptop's companion to the Boox's sheet; pictures of what you circled (the
+printed part only) go to <project>/media/. The same runs read it again when
+the ink changes.
 """
 from __future__ import annotations
 
@@ -49,6 +58,7 @@ LIB = Path(__file__).resolve().parent.parent / "lib"
 sys.path.insert(0, str(LIB))
 import boox  # noqa: E402
 import capture  # noqa: E402
+import inkread  # noqa: E402  (stdlib only at import, like pdflayout)
 import notesys as ns  # noqa: E402
 import pdflayout  # noqa: E402  (stdlib only at import: its models load inside functions)
 
@@ -60,6 +70,8 @@ PY = HOME / "venv" / "bin" / "python"
 HF = HOME / "models" / "hf"                  # the layout and equation models (Hugging Face cache layout)
 YOLO_DIR = HOME / "yolo"                     # the YOLO library's settings (analytics off)
 WORKER = LIB / "pdflayout.py"
+INK_WORKER = LIB / "inkread.py"
+INK_HOME = Path(os.environ.get("NOTES_INK_DIR") or ns.HOME / ".local/share/boox-ink")
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or ns.HOME / ".cache") / "notes-ocr"
 LOCK = CACHE / "lock"
 SERVICE = "notes-ocr.service"
@@ -132,7 +144,7 @@ def setup() -> None:
            "    else: snapshot_download(repo, revision=rev)\n")
     e = env()
     e.pop("HF_HUB_OFFLINE"), e.pop("TRANSFORMERS_OFFLINE")
-    subprocess.run([str(PY), "-I", "-c", get, json.dumps(pdflayout.MODELS)], check=True, env=e)
+    subprocess.run([str(PY), "-I", "-c", get, json.dumps({**pdflayout.MODELS, **inkread.MODELS})], check=True, env=e)
     YOLO_DIR.mkdir(parents=True, exist_ok=True)
     print("checking …", flush=True)
     r = subprocess.run([str(PY), "-I", str(WORKER), "--check"], env=env())
@@ -249,7 +261,9 @@ def status() -> None:
     colour = {"done": G, "todo": Y, "stale": Y, "failed": R, "gone": R}
     for r in rows:
         s, words = state(r)
-        print(f"{r['community']:<10} {r['title'][:52]:<52} {colour[s]}{s:<6}{X} {D}{words}{X}")
+        i, iwords = ink_state(r)
+        print(f"{r['community']:<10} {r['title'][:52]:<52} {colour[s]}{s:<6}{X} {D}{words}{X}"
+              + (f"{D} · {iwords}{X}" if i != "none" else ""))
     if running:
         print(f"\n{G}reading now{X} in the background ({SERVICE}; journalctl --user -u notes-ocr -f)")
 
@@ -401,8 +415,114 @@ def all_pdfs(quiet: bool) -> None:
             break
         tried.add(rows[0]["shelf"])
         read(rows[0], quiet=quiet)
+    # then the handwriting, once the layout it is matched with is there
+    for r in boox.shelf():
+        if ink_state(r)[0] == "todo" and state(r)[0] == "done":
+            read_ink(r)
     n = sum(state(r)[0] == "done" for r in boox.shelf())
     print(f"{n} of {len(boox.shelf())} shelf PDFs read")
+
+
+def ink_of(row: dict[str, str]) -> Path:
+    """Give where a shelf source's ink is in the backup.
+
+    Parameters
+    ----------
+    row : dict
+        A shelf row.
+
+    Returns
+    -------
+    Path
+        ``~/.local/share/boox-ink/<project>/<slug>`` (it may not exist).
+    """
+    return INK_HOME / row["community"] / boox.slug_of(row["shelf"])
+
+
+def ink_sheet_of(row: dict[str, str]) -> Path:
+    """Give where a shelf source's ink sheet goes.
+
+    Parameters
+    ----------
+    row : dict
+        A shelf row.
+
+    Returns
+    -------
+    Path
+        ``<project>/boox/<slug>.ink.norg``, next to the Boox's sheet.
+    """
+    return (ns.NOTES / row["shelf"]).with_suffix(".ink.norg")
+
+
+def ink_state(row: dict[str, str]) -> tuple[str, str]:
+    """Say where a source's ink stands.
+
+    Parameters
+    ----------
+    row : dict
+        A shelf row.
+
+    Returns
+    -------
+    tuple of (str, str)
+        ``none`` (no ink in the backup), ``todo`` or ``done``, and a few words.
+    """
+    ink = ink_of(row)
+    if not ink.is_dir() or not any(f.is_file() for f in ink.iterdir()):
+        return "none", ""
+    out = ink_sheet_of(row)
+    meta = ns.read_meta(out) if out.exists() else {}
+    if meta.get("ink") != inkread.signature_of(ink):
+        return "todo", "ink not read yet" if not out.exists() else "new ink since"
+    n = sum(1 for l in out.read_text().splitlines() if l.startswith("* "))
+    return "done", f"ink read: {n} place{'s' * (n != 1)}"
+
+
+def read_ink(row: dict[str, str]) -> bool:
+    """Read one source's handwriting with the ink worker.
+
+    Parameters
+    ----------
+    row : dict
+        A shelf row.
+
+    Returns
+    -------
+    bool
+        True when its ink sheet was written.
+    """
+    pdf = ns.NOTES / row["shelf"]
+    print(f"{row['community']}: {row['title']} (ink)", flush=True)
+    r = subprocess.run([str(PY), "-I", str(INK_WORKER), str(pdf), str(ink_of(row)), str(ink_sheet_of(row)),
+                        "--media", str(ns.NOTES / row["community"] / "media")], env=env())
+    return r.returncode == 0
+
+
+def ink(arg: str | None, force: bool) -> None:
+    """Read handwriting now: one source, or every source with new ink.
+
+    Parameters
+    ----------
+    arg : str or None
+        A shelf copy, an original or a slug; all when None.
+    force : bool
+        Read it again even when nothing changed.
+    """
+    if not ready():
+        sys.exit("not set up: notes-ocr setup")
+    if not INK_HOME.is_dir() or not any(INK_HOME.iterdir()):
+        sys.exit(f"no ink yet in {ns.tilde(INK_HOME)}: accept the folder boox-ink on the Boox (notes-phone status)")
+    held = lock(wait=False)
+    if not held:
+        sys.exit(f"the background service is reading now; wait, or stop it: systemctl --user stop {SERVICE}")
+    rows = [pdf_row(arg)] if arg else boox.shelf()
+    for r in rows:
+        s, words = ink_state(r)
+        if s == "todo" or (force and s != "none"):
+            read_ink(r)
+        elif arg:
+            print(words or "no ink for it in the backup")
 
 
 def show(arg: str, page: int | None) -> None:
@@ -463,6 +583,9 @@ def main() -> None:
     r.add_argument("pdf")
     r.add_argument("--force", action="store_true")
     r.add_argument("--pages")
+    k = sub.add_parser("ink")
+    k.add_argument("pdf", nargs="?")
+    k.add_argument("--force", action="store_true")
     s = sub.add_parser("show")
     s.add_argument("pdf")
     s.add_argument("page", nargs="?", type=int)
@@ -473,6 +596,8 @@ def main() -> None:
         all_pdfs(args.quiet)
     elif args.cmd == "run":
         run(args.pdf, args.force, args.pages)
+    elif args.cmd == "ink":
+        ink(args.pdf, args.force)
     elif args.cmd == "show":
         show(args.pdf, args.page)
     else:

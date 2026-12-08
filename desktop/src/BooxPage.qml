@@ -158,6 +158,14 @@ Item {
                             onClicked: backend.open(page.current.pdf, 0, page.current.last_page)
                         }
                         Button {
+                            text: qsTr("Your ink")
+                            flat: true
+                            visible: page.current !== null && (page.current.ink || "") !== ""
+                            onClicked: backend.open(page.current.ink)
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("What the laptop read from your handwriting: writing, circles, arrows")
+                        }
+                        Button {
                             text: qsTr("Reading card")
                             flat: true
                             visible: page.current !== null && page.current.card !== ""

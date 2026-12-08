@@ -95,6 +95,7 @@ lets through only what the Boox needs, and keeps its handwriting off the laptop:
 |---|---|---|---|
 | `<project>/boox/<slug>.pdf` (the shelf copies) | laptop | yes | yes (not in git) |
 | `<project>/boox/<slug>.layout.json` (each PDF's text and equations, `notes-ocr`) | laptop | yes | yes (not in git) |
+| `<project>/boox/<slug>.ink.norg` (your handwriting, read by `notes-ocr`) | laptop | no | yes |
 | `<project>/boox/<slug>.norg`, `.json` (what you wrote, as text) | Boox | yes | yes |
 | `_ink/` (pen strokes, pen pages) | Boox | yes | only as the backup below |
 | `_boox/shelf.tsv` (the shelf list) | laptop | yes | yes |
@@ -106,7 +107,8 @@ Handwriting is backed up one way: `_ink/` on the Boox is a second Syncthing
 folder, "boox-ink", send-only there and receive-only on the laptop, in
 `~/.local/share/boox-ink`. That is outside `~/notes`: not searched, not on the
 map, not in git, never sent back, and what the Boox deletes is kept there for
-good (`.stversions`). Git stays on the laptop.
+good (`.stversions`). Git stays on the laptop. `notes-ocr` reads it into text,
+the ink sheets (see *Reading the PDFs*).
 
 On the laptop, once:
 
@@ -273,10 +275,12 @@ notes-boox check            # what doesn't match: shelf entries, handwriting on 
 - **Reviews** follow the app's schedule, worked out from `_boox/review.tsv`
   the same way (1, 3, 7, 16, 35, 75 days; known after three days recalled in a
   row), so both sides agree on what is due.
-- **No handwriting on the laptop.** Questions are the text the Boox's
-  recognizer read, which you correct before saving. Handwritten notes, answers
-  and Before/After pages stay on the Boox; the sheet marks where they are.
-  `notes-boox check` reports any ink that reaches the laptop.
+- **Handwriting stays on the Boox; its text comes to the laptop.** Questions
+  are the text the Boox's recognizer read, which you correct before saving.
+  Handwritten notes, answers, the Before page and what you write on the page
+  stay on the Boox (the sheet marks where); the laptop reads them from the
+  one-way ink backup into `<project>/boox/<slug>.ink.norg` (see *Reading the
+  PDFs*). `notes-boox check` reports any ink inside `~/notes`.
 
 ## Folio (the desktop app)
 
@@ -367,6 +371,34 @@ equations; the May book (301 pages, 281 equations) took 19 minutes. While it run
 inside the process: the models are read from `~/.local/share/notes-ocr` only,
 and the YOLO library's anonymous usage pings to Google Analytics, which are on
 by default, never leave.
+
+**Your handwriting.** The Boox keeps your ink and sends it one way to
+`~/.local/share/boox-ink` (accept the folder "boox-ink" on the Boox). `notes-ocr`
+reads it when it changes (`notes-ocr ink` does it now) and writes
+`<project>/boox/<slug>.ink.norg` next to the Boox's sheet, in the same format:
+
+```norg
+* p. 4 · Fig. 2, panel A
+  .image ../media/stochastic-models-…-p4-1.png
+  - circled · Fig. 2, panel A
+  - note on it: “This is important”
+  -- p. 4 · block 1
+```
+
+- **Writing** (on the page, or on a pen page attached to a passage, and the
+  Before page) is read line by line with [TrOCR](https://huggingface.co/microsoft/trocr-base-handwritten)
+  (handwritten English, MIT). On your own notes it read 6 lines of 7 word for
+  word, where OCRia got 86% of the words wrong. A line that looks like maths
+  goes to TexTeller.
+- **Circles** are matched with what they enclose: a figure panel (its letter
+  found by Tesseract), an equation (its LaTeX), lines of text (quoted). The
+  printed part you circled is saved in `<project>/media/`, so the entry shows
+  it; your ink isn't.
+- **Arrows** link what is at their ends: "This is important" with the panel
+  circled at the other end. **Underlines** quote the text above them.
+- The ink sheet stays on the laptop (the Boox has the ink), is searched like
+  your notes, and is made again when the ink changes: edit the Boox's sheet,
+  not this one. A source takes about a minute (TrOCR is ~10 s a line).
 
 **Limits.** Maths inside a sentence stays in the text as the text layer or the
 OCR has it, often garbled. Table cells aren't read: a table is a region with
