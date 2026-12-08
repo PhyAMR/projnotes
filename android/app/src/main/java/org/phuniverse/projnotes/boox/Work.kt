@@ -2,6 +2,7 @@ package org.phuniverse.projnotes.boox
 
 import android.graphics.Bitmap
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
@@ -58,9 +59,10 @@ object Capture {
  * about (the passage, or the question you answer) and a one-line prompt. Back keeps what you
  * wrote; the bin throws it away (tap twice).
  *
- * A question, and a fleeting note for the laptop, are kept as text only: the Boox's
- * recognizer reads the handwriting, you can correct what it read, and the ink is not
- * saved. Notes and answers keep their ink, which stays on the Boox.
+ * A question, and a fleeting note for the laptop, are kept as text only: Read sends the
+ * handwriting to the Boox's recognizer, you can correct what it read, and the ink is not
+ * saved. Notes and answers keep their ink, which stays on the Boox. Nothing on the page
+ * moves or changes while you write: the "Reads as" line has its size from the start.
  */
 class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: String,
                    private val context: Context?, private val onSave: (Result) -> Boolean) : Screen(a) {
@@ -74,8 +76,9 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
     private val question = mode == Mode.QUESTION || mode == Mode.FLEETING
     /**
      * Questions and fleeting notes are kept as text: the Boox's own recognizer (the
-     * keyboard's) reads them as you write, and the line above the page shows the text.
-     * Without the recognizer they are typed. Notes and answers are not read here.
+     * keyboard's) reads them when you press Read (never by itself, so the page stays still
+     * while you write), and the line above the page shows the text. Without the
+     * recognizer they are typed. Notes and answers are not read here.
      */
     private val reading = question && Hwr.available(a)
     private var typing = question && !reading
@@ -96,16 +99,12 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
     /** The handwriting could not be read: say so on the page, offer typing; a second back leaves. */
     private var unread = false
     private var saving = false
-    private val readLater = Runnable { readNow {} }
 
     override fun view(): View {
         val iv = InkView(a, Ui.dp(a, 1.4f).toFloat())
         ink = iv
         iv.setStrokes(strokes)
-        iv.onStroke = {
-            strokes = ArrayList(iv.strokes)
-            if (reading) { a.main.removeCallbacks(readLater); a.main.postDelayed(readLater, 900) }
-        }
+        iv.onStroke = { strokes = ArrayList(iv.strokes) }       // nothing else changes while you write
         if (reading && hwr == null) hwr = Hwr(a).also { it.warm() }
         val edit = EditText(a).apply {
             setText(typed)
@@ -150,6 +149,9 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
         }
         if (mode == Mode.ANSWER) actions.add(Ui.btn(a, "Not in text", quiet = true, small = true) { save(true) }
             .apply { layoutParams = gapRight() })
+        // reading the handwriting is a button, never automatic: the page stays still while you write
+        if (reading && !typing) actions.add(Ui.btn(a, "Read", quiet = true, small = true) { readPressed() }
+            .apply { layoutParams = gapRight() })
         actions.add(Ui.btn(a, "Save", primary = true, small = true) { save(false) })
         val kicker = when (mode) { Mode.NOTE -> "Note"; Mode.QUESTION -> "Question"; Mode.ANSWER -> "Answer"; Mode.FLEETING -> "To the laptop's inbox" }
         val top = Ui.topBar(a, header, kicker, { a.onBackPressed() }, *actions.toTypedArray())
@@ -178,11 +180,20 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
                 val p = Ui.dp(a, 20f)
                 setPadding(p, Ui.dp(a, 10f), p, Ui.dp(a, 10f))
             }
-            line.addView(Ui.label(a, if (unread) "Not read" else "Reads as").apply { setPadding(0, 0, Ui.dp(a, 12f), 0) })
-            val t = Ui.text(a, readsText(), 19f)
+            // fixed sizes: the label keeps its width, the text always takes two lines, so Read
+            // and Save change words in place and never move the writing area
+            line.addView(Ui.label(a, if (unread) "Not read" else "Reads as").apply {
+                setPadding(0, 0, Ui.dp(a, 12f), 0)
+                minWidth = Ui.dp(a, 84f)
+            })
+            val t = Ui.text(a, readsText(), 19f).apply {
+                setLines(2)
+                ellipsize = TextUtils.TruncateAt.END
+            }
             line.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             readsView = t
             // what the recognizer read is what is kept: correct it with the keyboard
+            // ("Type it" and "Correct" are the same width in the mono face)
             line.addView(Ui.btn(a, if (unread) "Type it" else "Correct", quiet = true, small = true) {
                 a.pen.release()
                 if (typed.isBlank()) typed = (if (readOf === strokes) read else null).orEmpty()
@@ -206,15 +217,28 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
 
     private fun readsText(): String = when {
         unread -> "could not read the handwriting: write it again, or type it"
-        strokes.isEmpty() -> if (mode == Mode.FLEETING) "write below; only this text goes to the laptop"
-            else "write your question below; only this text is kept"
-        readOf === strokes -> read ?: "(nothing read yet: write more clearly, or type it)"
-        else -> "…"
+        strokes.isEmpty() -> if (mode == Mode.FLEETING) "write below, then Read; only this text goes to the laptop"
+            else "write your question below, then Read; only this text is kept"
+        readOf === strokes -> read ?: "(nothing read: write more clearly, or type it)"
+        else -> "press Read to see the text"
+    }
+
+    /** The Read button: the handwriting as it is now, read by the recognizer, into the line above. */
+    private fun readPressed() {
+        if (saving) return
+        if (strokes.isEmpty()) { a.toast("Nothing written yet"); return }
+        // the pen service hands a stroke over a moment after the pen lifts
+        if (!waited && ink?.external == true) { waited = true; a.main.postDelayed({ readPressed() }, 400); return }
+        waited = false
+        saving = true
+        readNow { t ->
+            saving = false
+            if (t.isNullOrBlank()) { unread = true; a.toast("Could not read the handwriting: write it again, or type it"); a.refresh() }
+        }
     }
 
     /** Read the strokes as they are now; [then] gets the text (null if unread). */
     private fun readNow(then: (String?) -> Unit) {
-        a.main.removeCallbacks(readLater)
         val h = hwr
         val snap = strokes
         if (h == null || snap.isEmpty()) { readsView?.let { a.pen.release(); it.text = readsText() }; then(null); return }
@@ -237,11 +261,16 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
         waited = false
         if (!notHere && !hasContent()) { a.toast("Nothing written yet"); return }
         if (question && !typing && typed.isBlank()) {
-            // a question is its text: read the ink first, and keep nothing if nothing was read
+            // a question is its text: Save without Read reads the ink and shows the text first;
+            // the next Save keeps it. Nothing is kept if nothing was read.
             if (readOf !== strokes) {
                 saving = true
                 a.toast("Reading your handwriting…")
-                readNow { saving = false; save(notHere) }
+                readNow { t ->
+                    saving = false
+                    if (t.isNullOrBlank()) save(notHere)
+                    else a.toast("Check what it reads above, then Save again (or Correct it)")
+                }
                 return
             }
             if (read.isNullOrBlank()) {
@@ -276,7 +305,7 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
     private fun gapRight() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         .apply { rightMargin = Ui.dp(a, 6f) }
 
-    override fun pause() { a.main.removeCallbacks(readLater); a.pen.detach() }
+    override fun pause() { a.pen.detach() }
 
     override fun close() { hwr?.close(); hwr = null }
 }

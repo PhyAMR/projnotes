@@ -242,9 +242,10 @@ can be selected like text pages (from their OCR lines), holding a displayed equa
 selects it whole (shown as its picture; its LaTeX goes to the sheet), and the sheet
 gives each marked passage a heading and a `-- p. N · block K` (or `eq. (n)`) link.
 Questions and fleeting notes (the Write tab) written with the pen are read by the
-Boox's own handwriting recognizer (the keyboard's, in Onyx's `ksync` app) as you
-write, without opening the keyboard: a "Reads as" line shows the text, which you can
-correct, and only the text is kept or sent. Notes and answers stay handwriting, on
+Boox's own handwriting recognizer (the keyboard's, in Onyx's `ksync` app) when you
+press Read, without opening the keyboard: a "Reads as" line shows the text, which you
+can correct, and only the text is kept or sent. Nothing on the page moves while you
+write. Notes and answers stay handwriting, on
 the Boox. The look follows the
 Exam Session page in black and white, with its fonts bundled (EB Garamond and IBM Plex
 Mono, SIL Open Font License, in `android/app/src/main/assets/`).

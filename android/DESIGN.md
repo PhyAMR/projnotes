@@ -284,15 +284,20 @@ Before and After pages, the page in writing mode) has an eraser toggle next to t
 tools; with it on, the pen removes whole strokes it touches. The pen's eraser end does
 the same where the pen has one.
 
-**Questions are read as you write (built 2026-12-07).** A question is short and is
-used later as a prompt (in review, in the panel, on the sheet), so text pays off there
-and is cheap to get right. The app uses the Boox's own handwriting recognizer, the one
-its keyboard uses (MyScript, run by Onyx's `ksync` app as `KCommonHwrService`), without
-opening the keyboard: a pause in the writing, and a "Reads as" line above the page shows
-the text. **A question is kept as text only** (decided 2026-12-07): the ink is not
-saved, so what the recognizer read is checked first. "Correct" opens the read text for
-typing; when nothing could be read, the page says so, nothing is saved, and the question
-can be written again or typed (a second back leaves without saving). Without the
+**Questions are read when you press Read (built 2026-12-07, a button since 2026-12-08).**
+A question is short and is used later as a prompt (in review, in the panel, on the sheet),
+so text pays off there and is cheap to get right. The app uses the Boox's own handwriting
+recognizer, the one its keyboard uses (MyScript, run by Onyx's `ksync` app as
+`KCommonHwrService`), without opening the keyboard: **Read** (in the top bar, by the pen
+tools) sends the strokes, and the "Reads as" line above the page shows the text. It used
+to read by itself after a pause in the writing, which made the page move while you wrote;
+now nothing on the page appears, grows or moves while you write: the "Reads as" line has
+its size from the start (two lines, empty until Read), and Read and Save change words in
+place. **A question is kept as text only** (decided 2026-12-07): the ink is not saved, so
+what the recognizer read is checked first. Save without Read reads the handwriting, shows
+the text in the line and asks for Save again, so nothing is kept unseen. "Correct" opens
+the read text for typing; when nothing could be read, the page says so, nothing is saved,
+and the question can be written again or typed (a second back leaves without saving). Without the
 recognizer a question is typed. The Before page's three questions are read when the page
 is saved and shown on a "Your questions" step to correct, or to leave empty and drop.
 The strokes go to that app on the tablet over a binder and the text comes back, so this
@@ -380,9 +385,9 @@ from the After page is a laptop step not built yet.
 
 A pen or text page one tap away (the Write tab), sent to the laptop's inbox as text only:
 `inbox/phone/boox-<time>.md`, which the laptop turns into an inbox note (`via: boox`).
-Handwriting is read by the Boox's recognizer as you write, as for questions, with
-"Correct" to fix it before sending; when nothing could be read, nothing is sent and the
-page offers typing. No pen page (PNG) is written: the laptop would ignore it and it would
+Handwriting is read by the Boox's recognizer when you press Read, as for questions, with
+"Correct" to fix it before sending (Save without Read reads it and asks for Save again);
+when nothing could be read, nothing is sent and the page offers typing. No pen page (PNG) is written: the laptop would ignore it and it would
 sit on the Boox forever. **Limit:** a note the recognizer can't read has to be typed.
 
 ## 6. What depends on you and what doesn't
