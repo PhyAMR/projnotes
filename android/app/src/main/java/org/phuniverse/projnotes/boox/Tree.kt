@@ -32,6 +32,7 @@ class Tree(ctx: Context, val root: Uri) {
         /** Whether the Boox may write [p] (a normalized path). */
         fun writable(p: String): Boolean = when {
             p == "_boox/shelf.tsv" -> false                 // written by notes-shelf on the laptop
+            p == "_boox/laptop.json" -> false               // questions and answers written on the laptop
             p == "_boox" || p.startsWith("_boox/") -> true
             p == "inbox/phone" || p.startsWith("inbox/phone/") -> true
             p == "_ink" || p.startsWith("_ink/") -> true      // handwriting: its own folder, a one-way backup

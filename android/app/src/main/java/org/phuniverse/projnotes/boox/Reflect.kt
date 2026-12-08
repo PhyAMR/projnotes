@@ -59,6 +59,8 @@ class ReflectScreen(a: MainActivity, private val entry: ShelfEntry, private val 
     private var readingNow = false
     /** Questions as read, shown for checking before saving (key to text); null while writing. */
     private var checking: LinkedHashMap<String, String>? = null
+    /** The question zones whose text the recognizer read (kept as "recognized" even when corrected). */
+    private var recognized: Set<String> = emptySet()
     private var zones: Map<Int, List<Stroke>> = emptyMap()
 
     override fun view(): View {
@@ -173,6 +175,7 @@ class ReflectScreen(a: MainActivity, private val entry: ShelfEntry, private val 
             readingNow = false
             a.pen.detach()
             checking = LinkedHashMap(penQs.associate { (_, p) -> p.first to read[p.first].orEmpty() })
+            recognized = read.filterValues { it.isNotBlank() }.keys
             a.refresh()
         }
         if (!Hwr.available(a)) { check(); return }
@@ -230,14 +233,18 @@ class ReflectScreen(a: MainActivity, private val entry: ShelfEntry, private val 
         for ((i, p) in prompts.withIndex()) {
             val text = typed[p.first].orEmpty().trim().ifEmpty { read[p.first].orEmpty().trim() }
             // a question is its text: no ink, and none at all when nothing was read or typed
-            if (p.first.startsWith("q")) { if (text.isNotEmpty()) got[p.first] = Content(text, ""); continue }
+            if (p.first.startsWith("q")) {
+                val how = if (typed[p.first].isNullOrBlank() && p.first in recognized) Content.RECOGNIZED else Content.TYPED
+                if (text.isNotEmpty()) got[p.first] = Content(text, "", how)
+                continue
+            }
             val png = byZone[i]?.let { iv?.pngOf(it) }
             var path = ""
             if (png != null) {
                 path = "${Study.inkDir(entry)}/$kind-${p.first}-$stamp.png"
                 runCatching { tree.write(path, png) }.onFailure { a.toast("Could not save: ${it.message}"); return }
             }
-            if (text.isNotEmpty() || path.isNotEmpty()) got[p.first] = Content(text, path)
+            if (text.isNotEmpty() || path.isNotEmpty()) got[p.first] = Content(text, path, if (text.isNotEmpty()) Content.TYPED else "")
         }
         if (got.isEmpty()) { a.toast("Nothing written yet"); return }
         a.pen.detach()

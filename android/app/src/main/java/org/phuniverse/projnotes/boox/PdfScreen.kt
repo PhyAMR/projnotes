@@ -938,11 +938,11 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
     private fun itemView(it: Item, maxImg: Int): View = LinearLayout(a).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(0, Ui.dp(a, 12f), 0, 0)
-        val state = if (!it.isQuestion) "note · ${it.created.take(10)}" else when (it.status) {
+        val state = (if (!it.isQuestion) "note · ${it.created.take(10)}" else when (it.status) {
             "open" -> "open · tap to answer"
             "nothere" -> "not answered by the text"
             else -> "answered ${it.answered}"
-        }
+        }) + if (it.origin == "laptop") " · from the laptop" else ""
         addView(Ui.label(a, state))
         addView(contentView(a, it.body, 20f, maxImg).apply { setPadding(0, Ui.dp(a, 4f), 0, 0) })
         it.answer?.let { ans ->

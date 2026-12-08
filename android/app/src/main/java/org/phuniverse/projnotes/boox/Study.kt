@@ -36,12 +36,19 @@ object Shelf {
 }
 
 /** What you wrote: typed text, or a pen page saved as a PNG (path from the notes folder). */
-data class Content(val text: String = "", val ink: String = "") {
+data class Content(val text: String = "", val ink: String = "",
+                   /** How the text came: "recognized" (the Boox read it from your handwriting, even if you
+                    *  corrected it after) or "typed"; missing means typed (data from before 2026-12-08). */
+                   val how: String = "") {
     val isEmpty get() = text.isBlank() && ink.isBlank()
+    val recognized get() = how == RECOGNIZED
     fun json(): JSONObject = JSONObject().put("text", text).put("ink", ink)
+        .apply { if (text.isNotBlank()) put("how", how.ifBlank { TYPED }) }
 
     companion object {
-        fun of(o: JSONObject?) = if (o == null) null else Content(o.optString("text"), o.optString("ink"))
+        const val RECOGNIZED = "recognized"
+        const val TYPED = "typed"
+        fun of(o: JSONObject?) = if (o == null) null else Content(o.optString("text"), o.optString("ink"), o.optString("how"))
     }
 }
 
@@ -158,6 +165,8 @@ class Source(val entry: ShelfEntry) {
     var beforeSkipped = false
     /** The PDF's own contents (title, page, depth), kept for the After check. */
     var toc: List<Triple<String, Int, Int>> = emptyList()
+    /** What was taken in from `_boox/laptop.json`: "q:<id>" per question, "<id>@<date>" per answer. */
+    val laptopTaken = LinkedHashSet<String>()
 
     val open get() = items.filter { it.isOpen }
     val questions get() = items.filter { it.isQuestion }
@@ -190,8 +199,13 @@ object Study {
     fun newId(): String = stamp() + "-" + (1..3).map { "abcdefghjkmnpqrstuvwxyz"[Random.nextInt(23)] }.joinToString("")
 
     fun load(tree: Tree, e: ShelfEntry): Source {
+        val o = tree.readText(dataPath(e))?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return Source(e)
+        return fromJson(e, o)
+    }
+
+    /** A source from its data file's JSON. */
+    fun fromJson(e: ShelfEntry, o: JSONObject): Source {
         val s = Source(e)
-        val o = tree.readText(dataPath(e))?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return s
         s.lastPage = o.optInt("lastPage")
         s.pages = o.optInt("pages")
         o.optJSONArray("visited")?.let { a -> for (i in 0 until a.length()) s.visited.add(a.getInt(i)) }
@@ -200,6 +214,7 @@ object Study {
         s.before = Reflection.of(o.optJSONObject("before"))
         s.after = Reflection.of(o.optJSONObject("after"))
         s.beforeSkipped = o.optBoolean("beforeSkipped")
+        o.optJSONArray("laptopTaken")?.let { a -> for (i in 0 until a.length()) s.laptopTaken.add(a.optString(i)) }
         o.optJSONArray("toc")?.let { a -> s.toc = (0 until a.length()).mapNotNull { i ->
             a.optJSONArray(i)?.let { Triple(it.optString(0), it.optInt(1), it.optInt(2)) } } }
         return s
@@ -214,7 +229,8 @@ object Study {
         val on = shelf.map { dataPath(it) }.toSet()
         val gone = boxes(tree).flatMap { box ->
             // a source's data: <slug>.json, not the laptop's <slug>.layout.json
-            tree.list(box).filter { it.name.endsWith(".json") && !it.name.endsWith(".layout.json") && "$box/${it.name}" !in on }
+            tree.list(box).filter { it.name.endsWith(".json") && !it.name.endsWith(".layout.json") &&
+                !it.name.endsWith(".ink.json") && "$box/${it.name}" !in on }
                 .mapNotNull { offShelf(tree, box, it.name.removeSuffix(".json")) }
         }
         return (shelf + gone).map { load(tree, it) }
@@ -324,7 +340,13 @@ object Study {
 
     /** Save a source: its data (JSON, for the app) and its sheet (Norg, for you and the laptop). */
     fun save(tree: Tree, s: Source) {
-        val o = JSONObject().put("source", s.slug).put("title", s.entry.title).put("shelf", s.entry.shelf)
+        tree.writeText(dataPath(s.entry), dataJson(s).toString(1))
+        tree.writeText(sheetPath(s.entry), sheet(s, Layout.load(tree, s.entry)))
+    }
+
+    /** A source's data file, as JSON. */
+    fun dataJson(s: Source): JSONObject {
+        return JSONObject().put("source", s.slug).put("title", s.entry.title).put("shelf", s.entry.shelf)
             .put("original", s.entry.original).put("community", s.entry.community).put("card", s.entry.card)
             .put("label", s.entry.label)
             .put("lastPage", s.lastPage).put("pages", s.pages).put("visited", JSONArray(s.visited.toList()))
@@ -332,8 +354,7 @@ object Study {
             .put("highlights", JSONArray(s.highlights.map { it.json() }))
             .put("before", s.before?.json()).put("after", s.after?.json()).put("beforeSkipped", s.beforeSkipped)
             .put("toc", JSONArray(s.toc.map { JSONArray(listOf(it.first, it.second, it.third)) }))
-        tree.writeText(dataPath(s.entry), o.toString(1))
-        tree.writeText(sheetPath(s.entry), sheet(s, Layout.load(tree, s.entry)))
+            .apply { if (s.laptopTaken.isNotEmpty()) put("laptopTaken", JSONArray(s.laptopTaken.toList())) }
     }
 
     /**
@@ -365,7 +386,7 @@ object Study {
             .append("Written by the Boox app from what you write while reading. The Boox owns this file:\n")
             .append("edits made here are overwritten. Handwriting stays on the Boox; this sheet has the text.\n\n")
         fun content(c: Content, ind: String) {
-            if (c.text.isNotBlank()) c.text.trim().lines().forEach { b.append(ind).append(it).append('\n') }
+            if (c.text.isNotBlank()) styled(c).forEach { b.append(ind).append(it).append('\n') }
             else if (c.ink.isNotBlank()) b.append(ind).append(HANDWRITTEN).append('\n')
         }
         fun passage(it: Item, ind: String) {
@@ -403,9 +424,9 @@ object Study {
         if (qs.isNotEmpty()) {
             b.append("* Questions\n")
             for (q in qs) {
-                val head = q.body.text.lines().firstOrNull()?.trim().orEmpty().ifBlank { HANDWRITTEN }
-                b.append("  ** ").append(head).append(if (q.origin == "before") " (before reading)\n" else " (p. ${q.page + 1})\n")
-                if (q.body.text.lines().size > 1) content(Content(q.body.text.lines().drop(1).joinToString("\n")), "     ")
+                val lines = if (q.body.text.isBlank()) listOf(HANDWRITTEN) else styled(q.body)
+                b.append("  ** ").append(lines.first()).append(if (q.origin == "before") " (before reading)\n" else " (p. ${q.page + 1})\n")
+                lines.drop(1).forEach { b.append("     ").append(it).append('\n') }
                 passage(q, "     ")
                 when (q.status) {
                     "open" -> b.append("     - ( ) not answered yet\n")
@@ -418,6 +439,15 @@ object Study {
     }
 
     private fun oneLine(t: String) = t.replace(Regex("""\s+"""), " ").trim()
+
+    /**
+     * A text's lines for the sheet: recognized ones in Norg italic (`/…/`), as the laptop's
+     * folio shows them, unless the text has a slash of its own; typed ones plain.
+     */
+    private fun styled(c: Content): List<String> {
+        val lines = c.text.trim().lines().map { it.trim() }
+        return if (c.recognized && c.text.none { it == '/' }) lines.map { if (it.isEmpty()) it else "/$it/" } else lines
+    }
 
     /**
      * The sheet when the PDF has a layout: one heading per marked passage, its words (or the
@@ -442,8 +472,8 @@ object Study {
     private fun sheetByPassage(s: Source, lay: Layout, b: StringBuilder, content: (Content, String) -> Unit,
                                reflection: (String, Reflection?, Map<String, String>) -> Unit) {
         fun item(it: Item, ind: String = "  ") {
-            val text = it.body.text.trim().ifBlank { if (it.body.ink.isNotBlank()) HANDWRITTEN else "" }
-            val lines = text.lines()
+            val lines = if (it.body.text.isNotBlank()) styled(it.body)
+                else listOf(if (it.body.ink.isNotBlank()) HANDWRITTEN else "")
             val mark = if (!it.isQuestion) "" else when (it.status) { "open" -> "(?) "; "nothere" -> "(_) "; else -> "(x) " }
             b.append(ind).append("- ").append(mark).append(lines.first()).append('\n')
             lines.drop(1).forEach { l -> b.append(ind).append("  ").append(l).append('\n') }

@@ -119,7 +119,8 @@ fun openSource(a: MainActivity, e: ShelfEntry, page: Int = -1) {
 
 /** Where a question comes from, for lists: the source, the page, and whether the PDF is still here. */
 fun whereFrom(s: Source, q: Item): String = "${s.entry.title} · " +
-    (if (q.origin == "before") "before reading" else "p. ${q.page + 1}") + if (s.entry.onShelf) "" else " · not on the shelf"
+    (if (q.origin == "before") "before reading" else "p. ${q.page + 1}") +
+    (if (q.origin == "laptop") " · from the laptop" else "") + if (s.entry.onShelf) "" else " · not on the shelf"
 
 /** What to do now: review, unanswered questions, where you stopped. */
 class TodayScreen(a: MainActivity) : Screen(a) {

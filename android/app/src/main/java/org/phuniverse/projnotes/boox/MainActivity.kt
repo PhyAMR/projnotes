@@ -65,8 +65,8 @@ class MainActivity : Activity() {
         val uri = saved?.let { Uri.parse(it) }
         if (uri != null && contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }) {
             tree = Tree(this, uri)
+            migrate()                       // queued before the first look at laptop.json
             push(TodayScreen(this))
-            migrate()
         } else push(PickScreen(this))
     }
 
@@ -148,7 +148,21 @@ class MainActivity : Activity() {
 
     fun refresh() = show()
 
+    /** When `_boox/laptop.json` changed (a sync), take in the questions and answers written on the laptop. */
+    private var laptopSeen = -1L
+    private fun checkLaptop() {
+        val t = tree ?: return
+        bg {
+            val m = t.modified(Laptop.PATH)
+            if (m != laptopSeen) {
+                laptopSeen = m
+                if (m > 0 && Laptop.take(t) > 0) main.post { refresh() }
+            }
+        }
+    }
+
     private fun show() {
+        checkLaptop()
         host.removeAllViews()
         host.addView(stack.last().view())
         pen.fullRefresh(host)
