@@ -190,9 +190,9 @@ has only its PDFs, and notes are read and written on the laptop.
 
 **By itself:** pages, never scrolling, with tap zones and volume keys; no animations;
 margin crop; position always visible; page breaks stable between sessions; resumes
-where you stopped; records which pages you visited. **You:** read. **Limits:** scanned
-PDFs without a text layer can't be searched and marks can't snap to text (ink still
-works); EPUB stays in NeoReader.
+where you stopped; records which pages you visited. **You:** read. **Limits:** a scanned
+PDF without a text layer has nothing to select or search until the laptop has read its
+layout (see *The PDF's layout*, below); ink always works. EPUB stays in NeoReader.
 
 **References (built 2026-12-07), as in sioyek.** Following a reference costs the
 thread you were reading: jump to the figure or the bibliography, then find your way
@@ -239,8 +239,38 @@ light grey band; tap it and a card opens on the half of the page away from it: t
 page with Onyx's fast ink, for margin notes; tap the check to go back to reading. A first
 try turned pen underlines into highlights; it was dropped because the fast pen kept the
 grey from showing and took the finger taps that open the card. The sheet lists highlights
-in the reading card's quote format (`> words` then `-- p. N`). *Limits:* only on PDFs with
-a text layer (on scans there is nothing to select); the band is the one grey in the app.
+in the reading card's quote format (`> words` then `-- p. N`), or, once the PDF has a
+layout, one heading per passage linked to its block (see 7). *Limits:* only on PDFs with a
+text layer, or scans whose layout has arrived; the band is the one grey in the app.
+
+**The PDF's layout (built 2026-12-08).** On the laptop, `notes-ocr` reads each shelf PDF
+(DocLayout-YOLO for its regions, the text layer or OCRia-nano-1 on scans, TexTeller for
+displayed equations) and writes `<slug>.layout.json` next to it, which syncs to the Boox.
+The app only reads it, and reads it again whenever it changes, so it can arrive after you
+started reading; a layout made from another version of the PDF (its size differs) is
+ignored. With it:
+
+- **Scans select like text pages.** On a page without a text layer the words come from
+  the OCR lines; a line is split into words by character count (OCRia gives line boxes
+  only), so a selection snaps close to, not exactly on, the printed words. Highlight,
+  Question and Note work as on text pages, and the passage is the selected words.
+  References on scans are found in the OCR text too.
+- **Equations are selected whole.** Holding inside a displayed equation selects its
+  block, and the mark keeps the block, its LaTeX and its number. On the Boox the equation
+  shows as its picture (the crop of the page), never as rendered LaTeX: TexTeller is good
+  but not exact (2.9 % notation errors on the INFINF notes, the font's curly v read as
+  fraktur), so the picture is what you check against. The LaTeX goes to the sheet. A tap
+  inside an equation still turns the page, like any tap on text.
+- **Equation numbers are exact targets** for references: "(3.12)" or "Eq. (3.12)" opens
+  the numbered equation block, on scans too, before any search by text.
+- **The sheet links each passage to its block** (format in 7), worked out when the sheet
+  is written, so marks made before the layout arrived get links too; on start the app
+  rewrites sheets older than their layout.
+
+*Limits:* split words on scans are approximate; an equation's number is not text on a
+scan, so tapping the number beside an equation does nothing; figures and tables are
+blocks but not yet selectable as a whole; tested on a two-page scan (a May page and an
+INFINF page) and the May book.
 
 **Ghosting.** After any change on screen (a page, a selection, the card, a mode switch, a
 scroll) the app asks for one full refresh of the whole screen, about a third of a second
@@ -389,6 +419,7 @@ take no extra space until one side changes.
 ~/notes/<project>/boox/<slug>.pdf           laptop: a reflink copy of the source
 ~/notes/<project>/boox/<slug>.json          Boox: the source's data (highlights, notes, questions, pages)
 ~/notes/<project>/boox/<slug>.norg          Boox: its sheet, text only (notes, questions, answers, by page)
+~/notes/<project>/boox/<slug>.layout.json   laptop (notes-ocr): regions, text, OCR lines of scans, equations as LaTeX
 Boox: notes/_ink/<project>/<slug>/…         Boox: pen strokes per page, pen notes, passage pictures
                                             (backed up one way to the laptop's ~/.local/share/boox-ink)
 ~/notes/_boox/review.tsv                    Boox: one line per review (question, date, grade)
@@ -409,6 +440,35 @@ A sheet is ordinary Norg with a meta block (`type: reading-notes`, `source:`,
 `reading:` pointing to the reading card), so `notes-index` searches it and Neovim opens
 it. Handwriting appears in it as *(handwritten, on the Boox)*. Review state stays in
 `review.tsv`, not in the notes, so the notes don't churn.
+
+**The sheet once the PDF has a layout** (the format approved 2026-12-08): Before and
+After first (the questions asked before reading under *Before reading*), then one
+heading per marked passage in page order, titled by the nearest title block above it
+(same page, else earlier pages), its words, a link to its block, and what was written on
+it; an equation shows its LaTeX and links by its number. `gp` in Neovim opens the PDF at
+the `-- p. N` line, so `-- p. N` comes first on it. Questions are `(?)` open, `(x)`
+answered (the answer under it), `(_)` not answered by the text; notes are plain items.
+
+```norg
+* p. 38 · 1.2 Stability and complexity
+  > quoted text
+  -- p. 38 · block 4
+  - (?) open question
+  - (x) answered question
+    answer
+  - note
+* p. 64 · equation (3.12)
+  @math
+  \sigma \sqrt{nC} < 1
+  @end
+  -- p. 64 · eq. (3.12)
+```
+
+An equation without a number links `-- p. 64 · block 7`. Without a layout the sheet
+keeps the earlier form (Before, After, Highlights, Notes, Questions).
+
+The app never writes, moves or deletes a `*.layout.json` (the laptop's), and its search
+for sources' data in the `boox/` folders skips them.
 
 ## 8. What the app will not do
 
@@ -435,7 +495,8 @@ it. Handwriting appears in it as *(handwritten, on the Boox)*. Review state stay
    Android's folder picker on this firmware ignores scripted taps on folders, so
    choosing the notes folder is always done by hand.
 2. **PDF text** comes from Pdfium (`io.legere:pdfiumandroid`, Apache-2.0). Scans have
-   no text layer: no search, no snapping, ink only.
+   no text layer: no search or snapping until the laptop's layout (with its OCR lines)
+   arrives; ink always works.
 3. **Handwritten notes and maths stay handwriting, on the Boox**: the laptop's notes say
    *(handwritten, on the Boox)*; the only other copy is the one-way `boox-ink` backup,
    which keeps pictures, not text. Questions and fleeting notes are read by the Boox's

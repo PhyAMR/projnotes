@@ -35,7 +35,8 @@ class Tree(ctx: Context, val root: Uri) {
             p == "_boox" || p.startsWith("_boox/") -> true
             p == "inbox/phone" || p.startsWith("inbox/phone/") -> true
             p == "_ink" || p.startsWith("_ink/") -> true      // handwriting: its own folder, a one-way backup
-            BOOX_DIR.matches(p) -> !p.endsWith(".pdf", ignoreCase = true)   // the PDFs are the laptop's
+            // the PDFs and their layouts (notes-ocr) are the laptop's
+            BOOX_DIR.matches(p) -> !p.endsWith(".pdf", ignoreCase = true) && !p.endsWith(".layout.json")
             else -> false
         }
         private val COLS = arrayOf(
@@ -82,6 +83,7 @@ class Tree(ctx: Context, val root: Uri) {
     fun exists(path: String) = stat(path) != null
     fun isDir(path: String) = stat(path)?.isDir == true
     fun modified(path: String) = stat(path)?.modified ?: 0L
+    fun size(path: String) = stat(path)?.size ?: -1L
 
     /** The children of a folder, folders first, then by name; hidden files left out. */
     fun list(dir: String): List<Entry> {

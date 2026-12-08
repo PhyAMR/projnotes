@@ -6,3 +6,6 @@
 *.out
 *.toc
 *.pdf
+# scan.pdf + scan.layout.json: a 2-page image-only test (May p. 67, INFINF p. 31) and its notes-ocr layout;
+# not in git (a page of a published book). Made by the laptop session: its scratchpad eval/scan.{pdf,json}.
+*.layout.json
