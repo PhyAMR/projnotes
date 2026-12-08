@@ -91,6 +91,11 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
     // references: the page's text and links, every page's text (filled in the background,
     // read on the PDF thread), and the pages to go back to after following one
     private var pageStr = ""
+    /** The PDF's layout from the laptop (notes-ocr), when it has one: scans' lines, equations, blocks. */
+    private var layout: Layout? = null
+    /** A whole equation selected (from the layout), instead of a range of characters. */
+    private var selBlock: Layout.Block? = null
+    private val hasSelection get() = selLo >= 0 || selBlock != null
     private var links: List<Pair<RectF, PdfDocument.Link>> = emptyList()
     private val texts = java.util.concurrent.ConcurrentHashMap<Int, String>()
     private val returns = ArrayList<Int>()
@@ -182,8 +187,12 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
                 val n = tp.textPageCountChars()
                 if (n <= 0) "" else tp.textPageGetText(0, n) ?: ""
             } }
-        }.getOrDefault("")
+        }.getOrDefault("").ifBlank { scanChars(i).map { it.c }.joinToString("") }
     }
+
+    /** A scanned page's characters, from the layout's OCR lines (none without a layout). PDF thread. */
+    private fun scanChars(i: Int): List<Ch> =
+        (runCatching { Layout.load(tree, entry) }.getOrNull()?.lineChars(i) ?: emptyList()).map { (r, c) -> Ch(r, c) }
 
     private fun size(d: PdfDocument, i: Int): Pair<Float, Float> = sizes.getOrPut(i) {
         d.openPage(i).use { p -> p.getPageWidthPoint().toFloat() to p.getPageHeightPoint().toFloat() }
@@ -241,11 +250,14 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
                 p.renderPageBitmap(bmp, (left - crop.left * w * scale).toInt(), (top - crop.top * h * scale).toInt(),
                     (w * scale).toInt(), (h * scale).toInt(), false, false, Color.WHITE, Color.WHITE)
                 cs = runCatching { p.openTextPage().use { tp -> readChars(tp, w, h) } }.getOrDefault(emptyList())
+                // a scan (no text layer): its words come from the laptop's OCR lines, when there are some
+                if (cs.none { it.r != null }) scanChars(i).takeIf { it.isNotEmpty() }?.let { cs = it }
                 lk = runCatching { pageLinks(d, p, w, h) }
                     .onFailure { android.util.Log.w("BooxRefs", "links of page $i", it) }.getOrDefault(emptyList())
             }
             val str = cs.map { it.c }.joinToString("")
             texts[i] = str
+            val lay = runCatching { Layout.load(tree, entry) }.getOrNull()      // read again when it changed
             val strokes = loadInk(i)
             a.main.post {
                 if (i != page) return@post
@@ -255,6 +267,7 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
                 pageBmp = bmp
                 chars = cs
                 pageStr = str
+                layout = lay
                 links = lk
                 lineH = cs.mapNotNull { it.r?.height() }.sorted().let { if (it.isEmpty()) 0.015f else it[it.size / 2] }
                 a.pen.hold {
@@ -420,7 +433,7 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
     private fun tap(x: Float, y: Float, width: Int) {
         if (frame?.findViewWithTag<View>("prompt") != null) { closePrompt(); return }
         if (frame?.findViewWithTag<View>("peek") != null) { closePeek(); return }
-        if (selLo >= 0 || panelFor != null) { clearSelection(); closePanel(); return }
+        if (hasSelection || panelFor != null) { clearSelection(); closePanel(); return }
         val nx = toPageX(x)
         val ny = toPageY(y)
         val turn = { go(if (x < width * 0.3f) page - 1 else page + 1) }
@@ -456,12 +469,21 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
         val fr = frame ?: return false
         val width = fr.width - 2 * Ui.dp(a, 12f) - 2 * Ui.dp(a, 1.5f)
         a.bg {
+            // an equation number the layout knows ("(3.12)", "Eq. (3.12)"): its block is the target
+            val lay = runCatching { Layout.load(tree, entry) }.getOrNull()
+            val eq = ref?.takeIf { it.kind == Refs.Kind.EQUATION }?.let { r -> lay?.numbered(r.key)
+                ?.filter { (pg, b) -> !(pg == from && b.box.contains(nx, ny)) }
+                ?.minWithOrNull(compareBy({ abs(it.first - from) }, { if (it.first <= from) 0 else 1 })) }
             var hit: Refs.Hit? = ref?.let { r ->
                 // a chapter: the PDF's own contents first
                 val chapter = if (r.kind == Refs.Kind.NAMED && r.word == "Chapter")
                     tocNow.firstOrNull { Regex("""(?i)^(chapter\s+)?${Regex.escape(r.key)}(?!\d|\.\d)""").containsMatchIn(it.title.trim()) }
                 else null
-                if (chapter != null) Refs.Hit(chapter.page, -1, -1) else Refs.find(r, from, n, { pageText(d, it) }, dest)
+                when {
+                    eq != null -> Refs.Hit(eq.first, -1, -1)
+                    chapter != null -> Refs.Hit(chapter.page, -1, -1)
+                    else -> Refs.find(r, from, n, { pageText(d, it) }, dest)
+                }
             }
             if (hit == null && dest != null) hit = Refs.Hit(dest, -1, -1)
             android.util.Log.i("BooxRefs", if (hit == null) "${ref?.label}: nothing found" else "found ${ref?.label} on p. ${hit.page + 1}: " +
@@ -471,7 +493,7 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
                 a.main.post { if (ref == null || ref.quiet) orElse() else a.toast("${ref.label}: not found in this text") }
                 return@bg
             }
-            val shown = peekPicture(d, hit, ref, width)
+            val shown = peekPicture(d, hit, ref, width, eq?.second?.box)
             a.main.post { if (page == from) showPeek(ref?.label ?: "Link", hit.page, shown, ref?.kind, y) }
         }
         return true
@@ -481,18 +503,18 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
     private class Shown(val bmp: Bitmap, val top: Float, val bottom: Float)
 
     /** Render the target page (cropped as the reader crops) with a bar beside the target (PDF thread). */
-    private fun peekPicture(d: PdfDocument, hit: Refs.Hit, ref: Refs.Ref?, width: Int): Shown {
+    private fun peekPicture(d: PdfDocument, hit: Refs.Hit, ref: Refs.Ref?, width: Int, box: RectF? = null): Shown {
         val (w, h) = size(d, hit.page)
         val scale = width / (crop.width() * w)
         val bh = (crop.height() * h * scale).toInt().coerceAtLeast(1)
         val bmp = Bitmap.createBitmap(width.coerceAtLeast(1), bh, Bitmap.Config.ARGB_8888)
         bmp.eraseColor(Color.WHITE)
-        var target: RectF? = null
+        var target: RectF? = box?.let { RectF(it) }
         d.openPage(hit.page).use { p ->
             p.renderPageBitmap(bmp, (-crop.left * w * scale).toInt(), (-crop.top * h * scale).toInt(),
                 (w * scale).toInt(), (h * scale).toInt(), false, false, Color.WHITE, Color.WHITE)
-            if (hit.lo >= 0) runCatching {
-                val cs = p.openTextPage().use { tp -> readChars(tp, w, h) }
+            if (hit.lo >= 0 && target == null) runCatching {
+                val cs = p.openTextPage().use { tp -> readChars(tp, w, h) }.takeIf { c -> c.any { it.r != null } } ?: scanChars(hit.page)
                 val str = cs.map { it.c }.joinToString("")
                 // the indices come from the page's text; find again on these characters if they differ
                 val h2 = if (str == texts[hit.page] || ref == null) hit
@@ -636,10 +658,17 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
         (lo..hi).map { chars[it].c }.joinToString("").replace(Regex("\\s+"), " ").trim()
 
     private fun startSelection() {
-        if (chars.isEmpty()) { a.toast("This page has no text layer to select (a scan?)"); return }
+        // a displayed equation (from the layout) is selected whole: its box, its LaTeX, its number
+        layout?.blockAt(page, toPageX(downX), toPageY(downY), "equation", 0.004f)?.let { b -> selectBlock(b); return }
+        if (chars.isEmpty()) {
+            a.toast(if (layout?.page(page)?.textLayer == false) "No OCR lines on this part of the page"
+                else "This page has no text to select (a scan without its layout from the laptop yet?)")
+            return
+        }
         val k = charAt(toPageX(downX), toPageY(downY), 0.02f)
         if (k < 0) return
         closePanel()
+        selBlock = null
         val (lo, hi) = word(k)
         anchorLo = lo
         anchorHi = hi
@@ -650,7 +679,19 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
         showSelection()
     }
 
+    /** Select a whole equation block. */
+    private fun selectBlock(b: Layout.Block) {
+        closePanel()
+        selLo = -1
+        selHi = -1
+        selBlock = b
+        selecting = true
+        frame?.findViewWithTag<View>("toolbar")?.let { frame?.removeView(it) }
+        showSelection()
+    }
+
     private fun extendSelection(x: Float, y: Float) {
+        if (selBlock != null) return          // an equation stays whole
         val k = charAt(toPageX(x), toPageY(y), 0.08f)
         if (k < 0) return
         val (wl, wh) = word(k)
@@ -663,11 +704,13 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
     }
 
     private fun showSelection() {
-        ink?.selection = if (selLo < 0) emptyList() else rects(selLo, selHi).map { toView(it) }
+        ink?.selection = selBlock?.let { listOf(toView(RectF(it.box))) }
+            ?: if (selLo < 0) emptyList() else rects(selLo, selHi).map { toView(it) }
     }
 
     private fun clearSelection() {
-        val had = selLo >= 0
+        val had = hasSelection
+        selBlock = null
         selLo = -1
         selHi = -1
         selecting = false
@@ -685,9 +728,9 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
     /** The toolbar after a selection, above it (or below when there is no room). */
     private fun showToolbar() {
         val fr = frame ?: return
-        if (selLo < 0) return
+        if (!hasSelection) return
         fr.findViewWithTag<View>("toolbar")?.let { fr.removeView(it) }
-        val sel = rects(selLo, selHi).map { toView(it) }
+        val sel = selBlock?.let { listOf(toView(RectF(it.box))) } ?: rects(selLo, selHi).map { toView(it) }
         val bounds = RectF(sel[0]).apply { sel.forEach { union(it) } }
         val bar = LinearLayout(a).apply {
             tag = "toolbar"
@@ -717,8 +760,11 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
 
     /** Keep the selection as a highlight. */
     private fun highlightSelection(): Highlight? {
-        if (selLo < 0) return null
-        val h = Highlight(Study.newId(), page, rects(selLo, selHi), textOf(selLo, selHi), System.currentTimeMillis())
+        val b = selBlock
+        val h = if (b != null) Highlight(Study.newId(), page, mutableListOf(RectF(b.box)),
+                b.latex.ifBlank { "equation" }, System.currentTimeMillis(), b.k, b.latex, b.number)
+            else if (selLo >= 0) Highlight(Study.newId(), page, rects(selLo, selHi), textOf(selLo, selHi), System.currentTimeMillis())
+            else return null
         val fresh = Study.load(tree, entry)
         fresh.highlights.add(h)
         keepState(fresh)
@@ -836,10 +882,14 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(pad, Ui.dp(a, 2f), Ui.dp(a, 2f), 0)
-                addView(Ui.label(a, "Highlight · p. ${h.page + 1}"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val what = if (h.isEquation) "Equation" + (if (h.number.isNotBlank()) " (${h.number})" else "") else "Highlight"
+                addView(Ui.label(a, "$what · p. ${h.page + 1}"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(Ui.icon(a, R.drawable.ic_close, "Close") { closePanel() })
             })
-            addView(Ui.text(a, "“${h.text}”", 17f, Type.serifItalic).apply {
+            // an equation shows as itself, the crop of the page (the LaTeX goes to the sheet, not here)
+            val crop = if (h.isEquation) cropOf(h.bounds()) else null
+            if (crop != null) addView(picture(a, crop, (panelH * 0.22f).toInt()).apply { setPadding(pad, 0, pad, Ui.dp(a, 10f)) })
+            else addView(Ui.text(a, "“${h.text}”", 17f, Type.serifItalic).apply {
                 maxLines = 3
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(pad, 0, pad, Ui.dp(a, 10f))
@@ -871,6 +921,17 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
         fr.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, panelH,
             if (atBottom) Gravity.BOTTOM else Gravity.TOP).apply { setMargins(margin, margin, margin, margin) })
         a.pen.fullRefresh(fr)
+    }
+
+    /** A piece of the page as shown (page fractions), cut from the rendered page. */
+    private fun cropOf(r: RectF): Bitmap? {
+        val bmp = pageBmp ?: return null
+        val v = toView(r).apply { inset(-Ui.dp(a, 6f).toFloat(), -Ui.dp(a, 6f).toFloat()) }
+        val x = v.left.toInt().coerceIn(0, bmp.width - 1)
+        val y = v.top.toInt().coerceIn(0, bmp.height - 1)
+        val w = (v.right.toInt() - x).coerceIn(1, bmp.width - x)
+        val h = (v.bottom.toInt() - y).coerceIn(1, bmp.height - y)
+        return runCatching { Bitmap.createBitmap(bmp, x, y, w, h) }.getOrNull()
     }
 
     /** One question or note in the card, as written: typed text, or the handwriting itself. */
@@ -921,7 +982,7 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
         a.pen.release()
         val d = doc ?: return
         saveInk()
-        val h = on ?: if (selLo >= 0) highlightSelection() else null
+        val h = on ?: if (hasSelection) highlightSelection() else null
         val id = Study.newId()
         val i = page
         var rect: RectF? = null
@@ -995,7 +1056,7 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
         if (frame?.findViewWithTag<View>("prompt") != null) { closePrompt(); return true }
         if (frame?.findViewWithTag<View>("peek") != null) { closePeek(); return true }
         if (panelFor != null) { closePanel(); return true }
-        if (selLo >= 0) { clearSelection(); return true }
+        if (hasSelection) { clearSelection(); return true }
         if (returns.isNotEmpty()) { goBack(); return true }
         saveInk()
         persist()

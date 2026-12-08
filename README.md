@@ -237,6 +237,10 @@ card shows what it points to without leaving the page, as in sioyek; it finds th
 by the text, so it works on PDFs without links. "Go to" jumps there with a way back.
 `android/testdata/reference-test.tex` builds a test book for it (`latexmk -pdf`), with
 what each tap should show.
+Once `notes-ocr` on the laptop has read a PDF (`<slug>.layout.json` next to it), scans
+can be selected like text pages (from their OCR lines), holding a displayed equation
+selects it whole (shown as its picture; its LaTeX goes to the sheet), and the sheet
+gives each marked passage a heading and a `-- p. N · block K` (or `eq. (n)`) link.
 Questions and fleeting notes (the Write tab) written with the pen are read by the
 Boox's own handwriting recognizer (the keyboard's, in Onyx's `ksync` app) as you
 write, without opening the keyboard: a "Reads as" line shows the text, which you can

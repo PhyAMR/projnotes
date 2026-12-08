@@ -76,6 +76,7 @@ class MainActivity : Activity() {
         bg {
             val n = Study.migrate(t)
             if (n > 0) main.post { toast("Moved the notes and ink of ${plural(n, "source")} to the new layout"); refresh() }
+            Study.refreshSheets(t)          // sheets older than their PDF's layout get its block links
         }
     }
 
