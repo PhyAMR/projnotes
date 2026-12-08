@@ -65,7 +65,9 @@ LAYOUT_REPO, LAYOUT_FILE = "juliozhao/DocLayout-YOLO-DocStructBench", "doclayout
 MATH_REPO = "OleehyO/TexTeller"
 MODELS = {  # repo: (revision, files; None = the whole repo), the versions tested 2026-12-08 (notes-ocr setup gets them)
     LAYOUT_REPO: ("8c3299a30b8ff29a1503c4431b035b93220f7b11", [LAYOUT_FILE]),
-    MATH_REPO: ("7b96df06b9d81cdb129c3bef68b7250bc3e2b0ea", None),
+    MATH_REPO: ("7b96df06b9d81cdb129c3bef68b7250bc3e2b0ea",   # the PyTorch weights only (the repo also has 3.9 GB of ONNX)
+                ["config.json", "generation_config.json", "model.safetensors", "added_tokens.json", "merges.txt",
+                 "special_tokens_map.json", "tokenizer_config.json", "tokenizer.json", "vocab.json"]),
 }
 REVISIONS = {repo: rev for repo, (rev, _) in MODELS.items()}
 LIT = os.environ.get("NOTES_OCR_LIT", "")
