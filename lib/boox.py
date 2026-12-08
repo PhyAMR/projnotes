@@ -299,7 +299,8 @@ def sources() -> list[Source]:
         s = slug_of(r["shelf"])
         out[s] = Source(s, r["title"] or s, r["community"], r["card"], r["original"])
     found: dict[str, Path] = {}
-    for f in sorted((BOOX / "data").glob("*.json")) + sorted(ns.NOTES.glob("*/boox/*.json")):
+    boox_json = [f for f in ns.NOTES.glob("*/boox/*.json") if not f.name.endswith(".layout.json")]  # notes-ocr's
+    for f in sorted((BOOX / "data").glob("*.json")) + sorted(boox_json):
         if ".sync-conflict-" not in f.name:
             found[f.stem] = f  # the new layout wins over the old one
     for f in found.values():

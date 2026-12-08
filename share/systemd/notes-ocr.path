@@ -1,0 +1,8 @@
+[Unit]
+Description=Read a PDF's layout when it is put on the Boox shelf (~/notes/_boox/shelf.tsv)
+
+[Path]
+PathChanged=%h/notes/_boox/shelf.tsv
+
+[Install]
+WantedBy=default.target

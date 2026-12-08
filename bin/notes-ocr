@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""notes-ocr: read the PDFs on the Boox shelf: their layout, their text, equations as LaTeX.
+
+  notes-ocr                          what has been read, what is waiting
+  notes-ocr setup                    install it (PyTorch and the models, ~3 GB) in
+                                     ~/.local/share/notes-ocr; run again to repair it
+  notes-ocr all                      read every shelf PDF without a current layout
+                                     (what the background service runs)
+  notes-ocr run PDF|SLUG [--force] [--pages A-B]
+                                     read one now, in the foreground
+  notes-ocr show SLUG [PAGE]         print what was read, block by block
+
+Each shelved PDF gets <project>/boox/<slug>.layout.json next to it. The laptop
+writes it, Syncthing takes it to the Boox, and the app uses it to select on
+scans (by the lines read), to take a displayed equation as a whole (with its
+LaTeX and its number) and to link a note to its block. How it is read:
+
+1. DocLayout-YOLO (DocStructBench) finds each page's regions: titles, text,
+   displayed equations and their numbers, figures, tables, captions. Headers,
+   footers and page numbers are dropped.
+2. Text comes from the PDF's own text layer where a page has one, and from
+   OCRia-nano-1 where it doesn't (scans).
+3. Displayed equations go to TexTeller, which writes LaTeX. Maths inside a
+   sentence stays in the text as the text layer or the OCR has it.
+
+It runs in the background (notes-ocr.service, idle priority), started whenever
+the shelf changes and 15 minutes after boot: about 4 s a page, 20 s on a scan,
+more with many equations (the May book, 301 pages, took 19 minutes). A stopped run carries
+on where it was. The network is blocked while it runs: the models are read
+from ~/.local/share/notes-ocr only, and the YOLO library's usage pings to
+Google Analytics never leave. The PDFs stay: OCR is not exact, and the Boox
+reads the PDF.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LIB = Path(__file__).resolve().parent.parent / "lib"
+sys.path.insert(0, str(LIB))
+import boox  # noqa: E402
+import capture  # noqa: E402
+import notesys as ns  # noqa: E402
+import pdflayout  # noqa: E402  (stdlib only at import: its models load inside functions)
+
+B, D, Y, G, R, X = (("\033[1m", "\033[2m", "\033[33m", "\033[32m", "\033[31m", "\033[0m")
+                    if sys.stdout.isatty() else ("",) * 6)
+
+HOME = capture.OCR_HOME                      # ~/.local/share/notes-ocr (OCRia is there already)
+PY = HOME / "venv" / "bin" / "python"
+HF = HOME / "models" / "hf"                  # the layout and equation models (Hugging Face cache layout)
+YOLO_DIR = HOME / "yolo"                     # the YOLO library's settings (analytics off)
+WORKER = LIB / "pdflayout.py"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or ns.HOME / ".cache") / "notes-ocr"
+LOCK = CACHE / "lock"
+SERVICE = "notes-ocr.service"
+
+# What setup installs: the versions tested here (2026-12-08).
+TORCH = ["torch==2.15.0", "torchvision==0.29.2"]                 # CPU builds, from PyTorch's own index
+TORCH_INDEX = "https://download.pytorch.org/whl/cpu"
+PACKAGES = ["doclayout-yolo==0.0.4", "transformers==4.47.0", "pypdfium2==5.15.2", "numpy==2.5.4",
+            "opencv-python==5.1.0.95", "huggingface-hub==0.36.2",
+            # what TexTeller's own code imports (its ray and streamlit, for its server and demo, are left out)
+            "optimum[onnxruntime]==2.1.0", "onnxruntime==1.32.0", "pyclipper==1.4.0", "shapely==2.2.0",
+            "wget==3.2", "colorama==0.4.6", "click==8.5.1"]
+TEXTELLER = "texteller==1.0.2"
+VERSION = pdflayout.VERSION   # a layout written by an older version is read again
+
+
+def env() -> dict[str, str]:
+    """Give the environment the worker runs in: offline, models and settings under ``HOME``.
+
+    Returns
+    -------
+    dict
+        ``os.environ`` plus the model paths, the offline switches and a thread count.
+    """
+    threads = str(max(1, (os.cpu_count() or 2) // 2))
+    return dict(os.environ, HF_HUB_CACHE=str(HF), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
+                HF_HUB_DISABLE_TELEMETRY="1", YOLO_CONFIG_DIR=str(YOLO_DIR), YOLO_VERBOSE="False",
+                LITEPARSE_MODEL_DIR=str(capture.OCR_MODELS), NOTES_OCR_LIT=str(capture.LIT),
+                OMP_NUM_THREADS=threads, NOTES_OCR_THREADS=threads)
+
+
+def ready() -> bool:
+    """Say whether setup has run: the environment, the models and OCRia are there.
+
+    Returns
+    -------
+    bool
+        True when ``notes-ocr all`` can read PDFs.
+    """
+    return (PY.exists() and (HF / "models--OleehyO--TexTeller").is_dir()
+            and (YOLO_DIR / "settings.yaml").exists() and capture.engine() == "ocria")
+
+
+def setup() -> None:
+    """Install PyTorch (CPU), DocLayout-YOLO, TexTeller and their models, then check them.
+
+    Everything goes under ``~/.local/share/notes-ocr``, beside OCRia (which
+    ``notes-phone ocr-setup`` installs first when it is missing). Nothing goes
+    on PATH, and ``rm -r ~/.local/share/notes-ocr`` removes it all.
+    """
+    if capture.engine() != "ocria":
+        print("OCRia-nano-1 first (it reads scans) …", flush=True)
+        subprocess.run([str(Path(__file__).resolve().parent / "notes-phone"), "ocr-setup"], check=True)
+    uv = shutil.which("uv")
+    if not uv:
+        sys.exit("needs uv (sudo pacman -S uv): it installs PyTorch's CPU build without the CUDA one")
+    pip = [uv, "pip", "install", "-q", "--python", str(PY)]
+    print(f"installing PyTorch (CPU) in {ns.tilde(PY.parent.parent)} …", flush=True)
+    subprocess.run(pip + ["--index-url", TORCH_INDEX] + TORCH, check=True)
+    print("installing DocLayout-YOLO, Transformers, pypdfium2 …", flush=True)
+    subprocess.run(pip + TORCH + PACKAGES + ["--extra-index-url", TORCH_INDEX, "--index-strategy", "unsafe-best-match"],
+                   check=True)
+    subprocess.run(pip + ["--no-deps", TEXTELLER], check=True)
+    print("downloading the models (~1.3 GB) …", flush=True)
+    get = ("import json, sys\nfrom huggingface_hub import hf_hub_download, snapshot_download\n"
+           "for repo, (rev, files) in json.loads(sys.argv[1]).items():\n"
+           "    print(' ', repo, flush=True)\n"
+           "    if files:\n"
+           "        for f in files: hf_hub_download(repo, f, revision=rev)\n"
+           "    else: snapshot_download(repo, revision=rev)\n")
+    e = env()
+    e.pop("HF_HUB_OFFLINE"), e.pop("TRANSFORMERS_OFFLINE")
+    subprocess.run([str(PY), "-I", "-c", get, json.dumps(pdflayout.MODELS)], check=True, env=e)
+    YOLO_DIR.mkdir(parents=True, exist_ok=True)
+    print("checking …", flush=True)
+    r = subprocess.run([str(PY), "-I", str(WORKER), "--check"], env=env())
+    if r.returncode != 0 or not ready():
+        sys.exit(f"{R}The check failed{X} (above); run notes-ocr setup again.")
+    print(f"\n{G}Ready.{X} The shelf is read in the background from now on (notes-ocr shows how far it is);\n"
+          f"to start now:  systemctl --user start --no-block {SERVICE}\n"
+          "Licenses: DocLayout-YOLO's code is AGPL-3.0, its weights and TexTeller are Apache-2.0,\n"
+          f"OCRia-nano-1 is free for personal use. Remove it all:  rm -r {ns.tilde(HOME)}")
+
+
+def layout_of(row: dict[str, str]) -> Path:
+    """Give where a shelf entry's layout goes.
+
+    Parameters
+    ----------
+    row : dict
+        A shelf row.
+
+    Returns
+    -------
+    Path
+        ``<project>/boox/<slug>.layout.json``, next to the copy.
+    """
+    return (ns.NOTES / row["shelf"]).with_suffix(".layout.json")
+
+
+def cache_of(row: dict[str, str]) -> Path:
+    """Give the folder where a run keeps its finished pages.
+
+    Parameters
+    ----------
+    row : dict
+        A shelf row.
+
+    Returns
+    -------
+    Path
+        ``~/.cache/notes-ocr/<community>-<slug>``.
+    """
+    return CACHE / f"{row['community']}-{boox.slug_of(row['shelf'])}"
+
+
+def head(layout: Path) -> dict:
+    """Read a layout's header (everything but its pages).
+
+    Parameters
+    ----------
+    layout : Path
+        A ``.layout.json``.
+
+    Returns
+    -------
+    dict
+        Its fields without ``pages``, plus ``n_pages`` and ``n_equations``;
+        empty when it is missing or unreadable.
+    """
+    try:
+        d = json.loads(layout.read_text())
+    except (OSError, ValueError):
+        return {}
+    pages = d.pop("pages", [])
+    d["n_pages"] = len(pages)
+    d["n_equations"] = sum(b.get("kind") == "equation" for p in pages for b in p.get("blocks", []))
+    return d
+
+
+def state(row: dict[str, str]) -> tuple[str, str]:
+    """Say where a shelf entry's layout stands.
+
+    Parameters
+    ----------
+    row : dict
+        A shelf row.
+
+    Returns
+    -------
+    tuple of (str, str)
+        A state (``done``, ``todo``, ``stale``, ``failed``, ``gone``) and a
+        few words about it.
+    """
+    pdf, out = ns.NOTES / row["shelf"], layout_of(row)
+    if not pdf.exists():
+        return "gone", "the copy is missing (notes-shelf sync)"
+    failed = cache_of(row) / "failed.json"
+    if failed.exists():
+        f = json.loads(failed.read_text())
+        if f.get("size") == pdf.stat().st_size and f.get("mtime") == pdf.stat().st_mtime:
+            return "failed", f"failed {f.get('when', '')[:16]}: {f.get('error', '')[:80]} (notes-ocr run --force)"
+    if not out.exists():
+        done = len(list(cache_of(row).glob("p[0-9]*.json")))
+        meta = cache_of(row) / "meta.json"
+        total = json.loads(meta.read_text()).get("pages", 0) if meta.exists() else 0
+        return "todo", f"{done} of {total} pages read" if done and total else "not read yet"
+    h = head(out)
+    if h.get("version", 0) < VERSION:
+        return "stale", "read by an older version"
+    st = pdf.stat()
+    if h.get("size") != st.st_size or abs(h.get("mtime", 0) - st.st_mtime) > 1:
+        return "stale", "the PDF changed since"
+    eq = h.get("n_equations", 0)
+    return "done", f"{h.get('n_pages', 0)} pages, {eq} equation{'s' * (eq != 1)}, read {h.get('made', '')[:10]}"
+
+
+def status() -> None:
+    """Print each shelf entry's state, then whether setup and the service are there."""
+    rows = boox.shelf()
+    if not ready():
+        print(f"{Y}Not set up{X}: notes-ocr setup installs the models (~3 GB).")
+    running = subprocess.run(["systemctl", "--user", "is-active", "-q", SERVICE]).returncode == 0
+    if not rows:
+        print("the shelf is empty (notes-shelf add PDF)")
+        return
+    colour = {"done": G, "todo": Y, "stale": Y, "failed": R, "gone": R}
+    for r in rows:
+        s, words = state(r)
+        print(f"{r['community']:<10} {r['title'][:52]:<52} {colour[s]}{s:<6}{X} {D}{words}{X}")
+    if running:
+        print(f"\n{G}reading now{X} in the background ({SERVICE}; journalctl --user -u notes-ocr -f)")
+
+
+def pdf_row(arg: str) -> dict[str, str]:
+    """Find the shelf entry a PDF path or slug names.
+
+    Parameters
+    ----------
+    arg : str
+        A shelf copy, an original, or a slug.
+
+    Returns
+    -------
+    dict
+        The shelf row; exits when there is none.
+    """
+    p = Path(arg).expanduser()
+    for r in boox.shelf():
+        if arg == boox.slug_of(r["shelf"]):
+            return r
+        if p.exists() and p.resolve() in ((ns.NOTES / r["shelf"]).resolve(), ns.expand(r["original"]).resolve()):
+            return r
+    sys.exit(f"not on the shelf: {arg} (notes-shelf add PDF puts it there)")
+
+
+def lock(wait: bool) -> object | None:
+    """Take the lock that lets one run read at a time (the models need ~2 GB).
+
+    Parameters
+    ----------
+    wait : bool
+        Wait for a run in progress instead of giving up.
+
+    Returns
+    -------
+    file or None
+        The open lock file (keep it open while reading); None when another run
+        holds it and ``wait`` is False.
+    """
+    CACHE.mkdir(parents=True, exist_ok=True)
+    f = open(LOCK, "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
+
+
+def read(row: dict[str, str], pages: str | None = None, quiet: bool = False) -> bool:
+    """Read one shelf entry with the worker and write its layout.
+
+    Parameters
+    ----------
+    row : dict
+        The shelf row.
+    pages : str or None
+        Only these pages (``A-B``), for trying it out: the layout then holds
+        only them.
+    quiet : bool
+        Leave out the worker's page-by-page progress.
+
+    Returns
+    -------
+    bool
+        True when the layout was written; a failure is kept in the cache
+        folder so ``all`` doesn't try the same PDF again until it changes.
+    """
+    pdf, cache = ns.NOTES / row["shelf"], cache_of(row)
+    out = cache / "pages.layout.json" if pages else layout_of(row)   # a few pages never pass for the whole PDF
+    cache.mkdir(parents=True, exist_ok=True)
+    for f in ("failed.json", "error.txt"):
+        (cache / f).unlink(missing_ok=True)
+    cmd = [str(PY), "-I", str(WORKER), str(pdf), str(out), "--cache", str(cache)]
+    if pages:
+        cmd += ["--pages", pages]
+    if quiet:
+        cmd.append("--quiet")
+    t0 = time.time()
+    print(f"{row['community']}: {row['title']}", flush=True)
+    r = subprocess.run(cmd, env=env())
+    if r.returncode != 0:
+        err = cache / "error.txt"
+        last = [l for l in (err.read_text() if err.exists() else "").strip().splitlines() if l.strip()][-1:]
+        st = pdf.stat()
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / "failed.json").write_text(json.dumps(dict(when=dt.datetime.now().isoformat(timespec="seconds"),
+                                                           error=(last or [f"exit {r.returncode}"])[0],
+                                                           size=st.st_size, mtime=st.st_mtime)))
+        return False
+    if pages:
+        print_layout(out)
+    else:
+        print(f"  {ns.tilde(out)} ({(time.time() - t0) / 60:.1f} min)", flush=True)
+    return True
+
+
+def run(arg: str, force: bool, pages: str | None) -> None:
+    """Read one PDF now, in the foreground.
+
+    Parameters
+    ----------
+    arg : str
+        A shelf copy, an original, or a slug.
+    force : bool
+        Read it again even when its layout is current.
+    pages : str or None
+        Only these pages (``A-B``).
+    """
+    if not ready():
+        sys.exit("not set up: notes-ocr setup")
+    row = pdf_row(arg)
+    s, words = state(row)
+    if s == "done" and not force and not pages:
+        print(f"already read: {words} (--force reads it again)")
+        return
+    held = lock(wait=False)
+    if not held:
+        sys.exit(f"the background service is reading now; wait, or stop it: systemctl --user stop {SERVICE}")
+    if force and not pages:   # only with the lock held: the cache may be the running service's
+        shutil.rmtree(cache_of(row), ignore_errors=True)
+    if not read(row, pages):
+        sys.exit(1)
+
+
+def all_pdfs(quiet: bool) -> None:
+    """Read every shelf entry without a current layout, newest first, until none is left.
+
+    The shelf is read again after each PDF, so one shelved meanwhile is read in
+    the same run. Exits quietly when setup hasn't run or another run holds the lock.
+
+    Parameters
+    ----------
+    quiet : bool
+        Leave out page-by-page progress.
+    """
+    if not ready():
+        print("notes-ocr isn't set up (notes-ocr setup); nothing read")
+        return
+    held = lock(wait=False)
+    if not held:
+        print("another run is reading; it will take what is new")
+        return
+    tried: set[str] = set()
+    while True:
+        rows = [r for r in reversed(boox.shelf()) if r["shelf"] not in tried and state(r)[0] in ("todo", "stale")]
+        if not rows:
+            break
+        tried.add(rows[0]["shelf"])
+        read(rows[0], quiet=quiet)
+    n = sum(state(r)[0] == "done" for r in boox.shelf())
+    print(f"{n} of {len(boox.shelf())} shelf PDFs read")
+
+
+def show(arg: str, page: int | None) -> None:
+    """Print a layout block by block: kind, number, text or LaTeX.
+
+    Parameters
+    ----------
+    arg : str
+        A shelf copy, an original, or a slug.
+    page : int or None
+        Only this page.
+    """
+    out = layout_of(pdf_row(arg))
+    if not out.exists():
+        sys.exit(f"not read yet: {ns.tilde(out)} (notes-ocr shows what is waiting)")
+    print_layout(out, page)
+
+
+def print_layout(out: Path, page: int | None = None) -> None:
+    """Print a layout file block by block.
+
+    Parameters
+    ----------
+    out : Path
+        A ``.layout.json``.
+    page : int or None
+        Only this page.
+    """
+    d = json.loads(out.read_text())
+    for p in d["pages"]:
+        if page and p["n"] != page:
+            continue
+        how = "text layer" if p.get("text_layer") else "OCR"
+        print(f"{B}p. {p['n']}{X} {D}({how}){X}")
+        for b in p["blocks"]:
+            k, kind = b["k"], b["kind"]
+            if kind == "equation":
+                num = f" ({b['number']})" if b.get("number") else ""
+                print(f"  {k:>3} {Y}equation{num}{X}  {b.get('latex', '')}")
+            elif kind in ("figure", "table"):
+                print(f"  {k:>3} {G}{kind}{X}" + (f"  caption: block {b['caption']}" if b.get("caption") else ""))
+            else:
+                text = re.sub(r"\s+", " ", b.get("text", ""))
+                colour = B if kind == "title" else D if kind == "caption" else ""
+                print(f"  {k:>3} {kind:<8} {colour}{text[:200]}{'…' * (len(text) > 200)}{X}")
+        print()
+
+
+def main() -> None:
+    """Parse the command line and run the command."""
+    ap = argparse.ArgumentParser(prog="notes-ocr", description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("status")
+    sub.add_parser("setup")
+    a = sub.add_parser("all")
+    a.add_argument("--quiet", action="store_true")
+    r = sub.add_parser("run")
+    r.add_argument("pdf")
+    r.add_argument("--force", action="store_true")
+    r.add_argument("--pages")
+    s = sub.add_parser("show")
+    s.add_argument("pdf")
+    s.add_argument("page", nargs="?", type=int)
+    args = ap.parse_args()
+    if args.cmd == "setup":
+        setup()
+    elif args.cmd == "all":
+        all_pdfs(args.quiet)
+    elif args.cmd == "run":
+        run(args.pdf, args.force, args.pages)
+    elif args.cmd == "show":
+        show(args.pdf, args.page)
+    else:
+        status()
+
+
+if __name__ == "__main__":
+    main()

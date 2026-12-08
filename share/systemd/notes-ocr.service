@@ -1,0 +1,11 @@
+[Unit]
+Description=Read the layout of the PDFs on the Boox shelf (text, equations as LaTeX)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/notes-ocr all --quiet
+# only spare CPU: a book takes about half an hour, and nothing else should slow down for it
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+TimeoutStartSec=infinity

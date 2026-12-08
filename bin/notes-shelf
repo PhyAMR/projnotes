@@ -172,13 +172,16 @@ def save(rows: list[dict[str, str]]) -> None:
 
 
 def ignore_in_git() -> None:
-    """Keep the shelf copies out of the notes repository: the PDFs are copies, not notes."""
+    """Keep the shelf copies and their layouts out of the notes repository: they are copies, not notes."""
     gi = ns.NOTES / ".gitignore"
     text = gi.read_text() if gi.exists() else ""
     text = re.sub(r"(?m)^# PDFs copied for the Boox \(notes-shelf\).*\n_shelf/\n?", "", text)
     if not re.search(r"(?m)^/\*/boox/\*\.pdf$", text):
         text = text.rstrip("\n") + "\n# PDFs copied for the Boox (notes-shelf): copies, not notes\n/*/boox/*.pdf\n"
         print(f"added /*/boox/*.pdf to {ns.tilde(gi)}")
+    if not re.search(r"(?m)^/\*/boox/\*\.layout\.json$", text):
+        text = text.rstrip("\n") + "\n# their layout, read by notes-ocr: made again from the PDF any time\n/*/boox/*.layout.json\n"
+        print(f"added /*/boox/*.layout.json to {ns.tilde(gi)}")
     gi.write_text(text)
 
 
@@ -444,6 +447,7 @@ def rm(paths: list[str]) -> None:
         for r in hit:
             copy = ns.NOTES / r["shelf"]
             copy.unlink(missing_ok=True)
+            copy.with_suffix(".layout.json").unlink(missing_ok=True)   # notes-ocr's, made from the copy
             if copy.parent.is_dir() and not any(copy.parent.iterdir()):
                 copy.parent.rmdir()
             rows.remove(r)

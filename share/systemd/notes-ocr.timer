@@ -1,0 +1,8 @@
+[Unit]
+Description=Carry on reading shelf PDFs after a restart
+
+[Timer]
+OnBootSec=15min
+
+[Install]
+WantedBy=timers.target

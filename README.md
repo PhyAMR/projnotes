@@ -94,6 +94,7 @@ lets through only what the Boox needs, and keeps its handwriting off the laptop:
 | What | Written by | On the Boox | On the laptop |
 |---|---|---|---|
 | `<project>/boox/<slug>.pdf` (the shelf copies) | laptop | yes | yes (not in git) |
+| `<project>/boox/<slug>.layout.json` (each PDF's text and equations, `notes-ocr`) | laptop | yes | yes (not in git) |
 | `<project>/boox/<slug>.norg`, `.json` (what you wrote, as text) | Boox | yes | yes |
 | `_ink/` (pen strokes, pen pages) | Boox | yes | only as the backup below |
 | `_boox/shelf.tsv` (the shelf list) | laptop | yes | yes |
@@ -177,6 +178,7 @@ notes-shelf sync                                        # refresh changed copies
 
 ```text
 ~/notes/pmls/boox/may-1973.pdf    the copy (notes-shelf)
+~/notes/pmls/boox/may-1973.layout.json   its layout: blocks, text, equations as LaTeX (notes-ocr)
 ~/notes/pmls/boox/may-1973.norg   the sheet: highlights, questions, typed notes, by page (the Boox)
 ~/notes/pmls/boox/may-1973.json   the same for the app (the Boox)
 ```
@@ -271,6 +273,51 @@ notes-boox check            # what doesn't match: shelf entries, handwriting on 
   and Before/After pages stay on the Boox; the sheet marks where they are.
   `notes-boox check` reports any ink that reaches the laptop.
 
+## Reading the PDFs (notes-ocr)
+
+Every PDF on the shelf is read once on the laptop, and what was read goes to
+the Boox next to it as `<slug>.layout.json`. The app uses it to select on scans
+(which have no text to select otherwise), to take a displayed equation as a
+whole, with its LaTeX and its number, and to link a note or a question on the
+sheet to its block (`-- p. 38 · block 4`, `-- p. 64 · eq. (3.12)`).
+
+1. **Layout:** [DocLayout-YOLO](https://github.com/opendatalab/DocLayout-YOLO)
+   (DocStructBench) finds each page's titles, text, displayed equations and
+   their numbers, figures, tables and captions. Running heads, footers and page
+   numbers are dropped. Blocks are numbered in reading order, and in two
+   columns the left column comes first.
+2. **Text:** from the PDF's own text layer where a page has one, word by word.
+   Words inside an equation or a figure stay out of the text. A page without a
+   text layer (a scan) is read by OCRia-nano-1, line by line, and its blocks
+   keep the lines with their positions.
+3. **Equations:** [TexTeller](https://github.com/OleehyO/TexTeller) writes the
+   LaTeX of each displayed equation. On your INFINF notes, checked against
+   their sources, it gets 30 equations to within 2.9% of the true notation,
+   and 25 of them to within 5%.
+
+```bash
+notes-ocr setup                    # once: PyTorch (CPU) and the models, ~3 GB in ~/.local/share/notes-ocr
+notes-ocr                          # what has been read, what is waiting
+notes-ocr show may-1973 67         # what was read on a page: blocks, text, LaTeX
+notes-ocr run may-1973 --pages 60-70   # try a few pages now (the layout isn't written)
+```
+
+It runs by itself: `notes-ocr.path` starts `notes-ocr.service` whenever the
+shelf changes, and `notes-ocr.timer` 15 minutes after boot, so a run that was
+stopped carries on from its last page. It uses only idle CPU and up to ~3 GB of
+memory: about 4 s a page with a text layer and 20 s on a scan, more with many
+equations; the May book (301 pages, 281 equations) took 19 minutes. While it runs, the network is blocked from
+inside the process: the models are read from `~/.local/share/notes-ocr` only,
+and the YOLO library's anonymous usage pings to Google Analytics, which are on
+by default, never leave.
+
+**Limits.** Maths inside a sentence stays in the text as the text layer or the
+OCR has it, often garbled. Table cells aren't read: a table is a region with
+its caption. TexTeller is close but not exact (on your INFINF notes it reads the
+curly *v* of that font as a fraktur 𝔳), so the Boox shows the picture of an
+equation and the LaTeX goes on the sheet to check. The PDFs stay: OCR is not
+exact, and the Boox reads the PDF.
+
 ## Configure
 
 `~/.config/projnotes/config` (see [config.example](config.example)): where
@@ -325,6 +372,7 @@ notes-phone ignores | backup                 what the Boox gets; the handwriting
 notes-phone convert [--wait] | ocr <img>…    captures → inbox notes; try OCR on images
 notes-phone ocr-setup                        install OCRia-nano-1 for photo OCR (else Tesseract)
 notes-boox [questions [WHICH] | check]       what the Boox wrote: reading, questions, reviews
+notes-ocr [setup | all | run PDF | show SLUG [PAGE]]   read shelf PDFs: layout, text, equations
 project new | adopt | delete | promote | validate | archive | dormant   (legacy)
 journal-today                                today's journal (unsaved until you write it)
 journal-draft [date]                         a day's entry as it starts (template + carried tasks)
@@ -349,4 +397,6 @@ MIT, see [LICENSE](LICENSE). `share/notes-map/vendor/force-graph.min.js` is
 ([its license](share/notes-map/vendor/force-graph.LICENSE)). OCRia-nano-1,
 which `notes-phone ocr-setup` downloads and this repository doesn't ship, has
 its own license (OCRia-nano-1 Model License, based on Open RAIL-M): free for
-personal and research use; liteparse is Apache-2.0.
+personal and research use; liteparse is Apache-2.0. `notes-ocr setup` downloads
+DocLayout-YOLO (code AGPL-3.0, weights Apache-2.0) and TexTeller (Apache-2.0);
+this repository ships neither.

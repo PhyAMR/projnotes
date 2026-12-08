@@ -34,13 +34,15 @@ echo "Notes in $notes (communities: $notes/<community>/index.norg, templates: $n
 # and every day at 19:00 if anything waits. What's already there doesn't pop up.
 UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$UNITS"
-cp share/systemd/notes-file-* share/systemd/notes-phone.* "$UNITS/"
+cp share/systemd/notes-file-* share/systemd/notes-phone.* share/systemd/notes-ocr.* "$UNITS/"
 "$BIN/notes-file" --mark-seen
 systemctl --user daemon-reload
-systemctl --user enable --now notes-file-arrived.path notes-file-daily.timer notes-phone.path
+systemctl --user enable --now notes-file-arrived.path notes-file-daily.timer notes-phone.path \
+    notes-ocr.path notes-ocr.timer
 echo "Filing watcher, phone-capture watcher and the 19:00 round are on (systemctl --user list-timers)"
 echo "Phone sync (Syncthing): notes-phone setup, then notes-phone pair with the phone in hand"
 echo "Photo OCR: notes-phone ocr-setup installs OCRia-nano-1 (else Tesseract reads phone photos)"
+echo "PDF layout for the Boox (equations as LaTeX): notes-ocr setup (~3 GB), then it runs by itself"
 
 cat <<MSG
 
