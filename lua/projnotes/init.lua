@@ -48,6 +48,8 @@ M.config = {
   extra_dirs    = { notes },
   -- Cross-format structure/metadata index (norg, qmd, md, tex) behind search().
   index         = bin("notes-index"),
+  -- Search by meaning and words, typos forgiven (notes-search): search()'s first mode.
+  search        = bin("notes-search"),
   notes         = notes,
   -- Markdown is only searched in these folders, as in notes-index.
   guides        = vim.split(cfg.guides or "", ":", { trimempty = true }),
@@ -355,12 +357,55 @@ local function format_entry(item)
   return ret
 end
 
---- Search everything: files, headings and labels across norg/qmd/md/tex, from
---- notes-index. Filter with #tag @area +type .ext (prefix ' for an exact
---- match; Snacks reads `word:…` as a field, so search labels like fig:x as
---- "fig x"). <C-g> switches to full-text grep with the current query. With
---- opts.quit_on_cancel (used by the system-wide launcher), closing without a
---- pick quits nvim.
+--- notes-search results as picker items: one per passage, best files first.
+local function meaning_finder(_, ctx)
+  local q = ctx.filter.search
+  if q == "" then return function() end end
+  return require("snacks.picker.source.proc").proc(ctx:opts({
+    notify = false, cmd = M.config.search, args = { "--jsonl", "-n", "25", q },
+    transform = function(item)
+      local ok, r = pcall(vim.json.decode, item.text)
+      if not ok or type(r) ~= "table" or not r.path then return false end
+      item.text, item.file, item.hit = r.title .. " " .. r.snippet, r.path, r
+      item.pos = r.line ~= vim.NIL and r.line and { r.line, 0 } or nil
+      return item
+    end,
+  }), ctx)
+end
+
+local function format_meaning(item)
+  local r = item.hit
+  local ret = {
+    { r.kind == "pdf" and "󰈦 " or "󰈙 ", r.kind == "pdf" and "Constant" or "Special" },
+    { r.title, "SnacksPickerFile" },
+    { "  " .. r.label, "Comment" },
+  }
+  local head = (r.heading ~= vim.NIL and r.heading or ""):gsub("^p%. %d+$", "")
+  if head ~= "" then table.insert(ret, { "  " .. head, "Title" }) end
+  if r.where ~= "" then table.insert(ret, { "  " .. r.where, "NonText" }) end
+  table.insert(ret, { "  " .. r.snippet:gsub("%s+", " "), "Normal" })
+  return ret
+end
+
+--- Preview a passage: the file at its line, or, for a PDF, the passage itself.
+local function preview_meaning(ctx)
+  local r = ctx.item.hit
+  if r.kind ~= "pdf" and r.kind ~= "notebook" then return Snacks.picker.preview.file(ctx) end
+  ctx.preview:reset()
+  ctx.preview:set_title(r.title)
+  local lines = { "# " .. r.title, "", r.label .. " · " .. r.where, "", }
+  vim.list_extend(lines, vim.split(r.snippet, "\n"))
+  vim.list_extend(lines, { "", "`" .. vim.fn.fnamemodify(r.path, ":~") .. "`" })
+  ctx.preview:set_lines(lines)
+  ctx.preview:highlight({ ft = "markdown" })
+end
+
+--- Search everything. Three modes, the query carried between them:
+--- by meaning and words, typos forgiven (notes-search; a PDF hit opens at its
+--- page), <C-t> titles and headings (notes-index: filter with #tag @area +type
+--- .ext, prefix ' for an exact match), <C-g> full-text grep; <C-s> goes back
+--- to meaning. With opts.quit_on_cancel (used by the system-wide launcher),
+--- closing without a pick quits nvim.
 function M.search(opts)
   opts = opts or {}
   local chosen = false
@@ -376,39 +421,71 @@ function M.search(opts)
     picker:action("jump")
   end
 
-  local grep_mode
-  local function index_mode(query)
+  local grep_mode, index_mode
+  local function switch(to, field)
+    return function(p)
+      local q = p.input.filter[field]
+      chosen = true -- switching modes is not a cancel
+      p:close()
+      vim.schedule(function() chosen = false; to(q) end)
+    end
+  end
+  local function meaning_mode(query)
     Snacks.picker.pick({
-      title = "Notes  (#tag @area +type .ext · <C-g> text)",
+      title = "Notes by meaning  (<C-t> titles · <C-g> text)",
+      finder = meaning_finder, format = format_meaning, preview = preview_meaning,
+      live = true, supports_live = true, search = query, matcher = { sort_empty = false },
+      sort = { fields = { "idx" } },
+      confirm = function(picker, item)
+        chosen = item ~= nil
+        if item and item.hit.kind == "pdf" then
+          picker:close()
+          M.open_pdf(item.file, item.hit.page ~= vim.NIL and item.hit.page or nil)
+          if opts.quit_on_cancel then vim.schedule(function() vim.cmd("qa!") end) end
+        else
+          picker:action("jump")
+        end
+      end,
+      on_close = on_close,
+      actions = { to_index = switch(function(q) index_mode(q) end, "search"),
+                  to_grep = switch(function(q) grep_mode(q) end, "search") },
+      win = { input = { keys = { ["<C-t>"] = { "to_index", mode = { "n", "i" } },
+                                 ["<C-g>"] = { "to_grep", mode = { "n", "i" } } } } },
+    })
+  end
+  index_mode = function(query)
+    Snacks.picker.pick({
+      title = "Notes  (#tag @area +type .ext · <C-g> text · <C-s> meaning)",
       items = index_items(), format = format_entry, preview = "file",
       pattern = query, confirm = confirm, on_close = on_close,
-      actions = { to_grep = function(p)
-        local q = p.input.filter.pattern
-        chosen = true -- switching modes is not a cancel
-        p:close()
-        vim.schedule(function() chosen = false; grep_mode(q) end)
-      end },
-      win = { input = { keys = { ["<C-g>"] = { "to_grep", mode = { "n", "i" } } } } },
+      actions = { to_grep = switch(function(q) grep_mode(q) end, "pattern"),
+                  to_meaning = switch(meaning_mode, "pattern") },
+      win = { input = { keys = { ["<C-g>"] = { "to_grep", mode = { "n", "i" } },
+                                 ["<C-s>"] = { "to_meaning", mode = { "n", "i" } } } } },
     })
   end
   grep_mode = function(query)
     Snacks.picker.grep({
-      title = "Notes (text)", dirs = dirs, search = query,
+      title = "Notes (text)  (<C-t> titles · <C-s> meaning)", dirs = dirs, search = query,
       glob = vim.list_extend({ "*.norg", "*.qmd", "*.tex" }, vim.tbl_map(function(g)
         -- markdown only in the guides folders, as in notes-index
         return "**/" .. vim.fs.normalize(g):gsub("^" .. vim.pesc(vim.fs.normalize("~")) .. "/", "") .. "/**/*.md"
       end, M.config.guides)),
       confirm = confirm, on_close = on_close,
-      actions = { to_index = function(p)
-        local q = p.input.filter.search
-        chosen = true
-        p:close()
-        vim.schedule(function() chosen = false; index_mode(q) end)
-      end },
-      win = { input = { keys = { ["<C-g>"] = { "to_index", mode = { "n", "i" } } } } },
+      actions = { to_index = switch(function(q) index_mode(q) end, "search"),
+                  to_meaning = switch(meaning_mode, "search") },
+      win = { input = { keys = { ["<C-g>"] = { "to_index", mode = { "n", "i" } },
+                                 ["<C-t>"] = { "to_index", mode = { "n", "i" } },
+                                 ["<C-s>"] = { "to_meaning", mode = { "n", "i" } } } } },
     })
   end
-  index_mode(opts.query)
+  -- a query that starts with a filter (#tag @area +type .ext 'exact) is for titles
+  local filter = opts.query and opts.query:match("^%s*[#@+.']") ~= nil
+  if opts.mode == "titles" or filter or vim.fn.executable(M.config.search) == 0 then
+    index_mode(opts.query)
+  else
+    meaning_mode(opts.query)
+  end
 end
 
 -- ------------------------------------------------------------------ promote
@@ -519,7 +596,7 @@ function M.setup(opts)
   map("<leader>Ps", M.pick_sources, "Project sources (PDFs)")
   map("<leader>Pt", M.pick_todos,   "Project TODOs")
   map("<leader>Pg", M.grep_project, "Grep project notes")
-  map("<leader>Pn", M.search,       "Search all notes")
+  map("<leader>Pn", function() M.search() end, "Search all notes")
   map("<leader>Pm", M.promote,      "Promote note (inbox → notes)")
   map("<leader>PG", function() M.search({ query = "+guide " }) end, "Guides")
   map("<leader>Pu", function() M.sync() end, "Update index")

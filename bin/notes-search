@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""notes-search: find notes, course books and PDFs by meaning and by words, typos forgiven.
+
+  notes-search WORDS...              search: files, each with its best passages
+       -n N                          how many files (20)
+       --in COMMUNITY                only one community (pmls, infinf …)
+       --pdf | --notes               only PDFs, or only text files
+       --json | --jsonl              for programs: one object, or one line per passage
+  notes-search setup                 install it (~150 MB in ~/.local/share/notes-search), index
+  notes-search index                 update the index now (a timer does it every 20 minutes)
+  notes-search status                how much is indexed, and when
+
+Words are matched with BM25 (word forms and accents folded, headings count
+double, a misspelt word also matches the closest words the notes have), and
+meaning with static word vectors (potion-retrieval-32M, model2vec); both
+rankings are fused. It searches the corpus (notes, Boox sheets, course notes,
+books, reading PDFs; of a .qmd and its .tex or PDF only the source), and shelf
+PDFs through their notes-ocr layout. No network, no LLM. lib/notesearch.py
+has the details; queries go to a small server that systemd starts on the first
+one (notes-search.socket) and that exits after 30 idle minutes.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+LIB = Path(__file__).resolve().parent.parent / "lib"
+SHARE = LIB.parent / "share" / "systemd"
+sys.path.insert(0, str(LIB))
+import notesys as ns  # noqa: E402
+
+HOME = Path(os.environ.get("NOTES_SEARCH_HOME") or ns.HOME / ".local/share/notes-search")
+PY = HOME / "venv" / "bin" / "python"
+ENGINE = LIB / "notesearch.py"
+SOCK = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "notes-search.sock"
+DB = Path(os.environ.get("XDG_CACHE_HOME") or ns.HOME / ".cache") / "notes-search" / "index.sqlite"
+PACKAGES = ["model2vec==0.12.1", "rapidfuzz==3.14.7"]
+MODEL = ("minishlab/potion-retrieval-32M", "6fc8051fab2a1e0ee76689cf08c853792ac285e7")
+UNITS = ["notes-search.socket", "notes-search.service", "notes-search-index.service", "notes-search-index.timer"]
+B, D, Y, G, X = ("\033[1m", "\033[2m", "\033[33m", "\033[32m", "\033[0m") if sys.stdout.isatty() else ("",) * 5
+
+
+def env() -> dict[str, str]:
+    """Give the engine's environment: the model from the local copy, offline.
+
+    Returns
+    -------
+    dict
+        ``os.environ`` plus the model cache and the offline switches.
+    """
+    return dict(os.environ, HF_HUB_CACHE=str(HOME / "models"), HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
+                NOTES_SEARCH_HOME=str(HOME))
+
+
+def engine(*args: str) -> list[str]:
+    """Give the command line that runs the engine in its environment.
+
+    Parameters
+    ----------
+    *args : str
+        The engine's subcommand and arguments.
+
+    Returns
+    -------
+    list of str
+        The command.
+    """
+    return [str(PY), "-I", str(ENGINE), *args]
+
+
+def setup() -> None:
+    """Install the engine's environment and model, start the units, and build the index."""
+    uv = shutil.which("uv")
+    if not uv:
+        sys.exit("needs uv (sudo pacman -S uv)")
+    if not PY.exists():
+        subprocess.run([uv, "venv", "-q", "--python", "3.13", str(HOME / "venv")], check=True)
+    print(f"installing {', '.join(PACKAGES)} in {ns.tilde(HOME / 'venv')} …", flush=True)
+    subprocess.run([uv, "pip", "install", "-q", "--python", str(PY), *PACKAGES], check=True)
+    print(f"downloading {MODEL[0]} (~130 MB) …", flush=True)
+    e = env()
+    e.pop("HF_HUB_OFFLINE")
+    subprocess.run([str(PY), "-I", "-c", "import sys; from huggingface_hub import snapshot_download; "
+                    "snapshot_download(sys.argv[1], revision=sys.argv[2])", *MODEL], check=True, env=e)
+    units = Path(os.environ.get("XDG_CONFIG_HOME") or ns.HOME / ".config") / "systemd" / "user"
+    units.mkdir(parents=True, exist_ok=True)
+    for u in UNITS:
+        shutil.copy(SHARE / u, units / u)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "--user", "enable", "--now", "notes-search.socket"], check=True)
+    subprocess.run(["systemctl", "--user", "enable", "notes-search-index.timer"], check=True)
+    print("indexing (the first time reads every file: a few minutes) …", flush=True)
+    subprocess.run(engine("index"), check=True, env=env())
+    subprocess.run(["systemctl", "--user", "start", "notes-search-index.timer"], check=True)
+    print(f"\n{G}Ready.{X} Try:  notes-search why are large ecosystems unstable\n"
+          f"Model: potion-retrieval-32M (MIT). Remove it all:  rm -r {ns.tilde(HOME)} {ns.tilde(DB.parent)}")
+
+
+def ask(req: dict) -> dict:
+    """Send a query to the server; run the engine directly when there is none.
+
+    Parameters
+    ----------
+    req : dict
+        ``{"q", "n", "community", "kind"}``.
+
+    Returns
+    -------
+    dict
+        The engine's answer.
+    """
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(60)
+            s.connect(str(SOCK))
+            s.sendall(json.dumps(req).encode() + b"\n")
+            data = b""
+            while not data.endswith(b"\n"):
+                part = s.recv(1 << 20)
+                if not part:
+                    break
+                data += part
+        return json.loads(data)
+    except (OSError, ValueError):
+        if not PY.exists():
+            sys.exit("not set up: notes-search setup")
+        cmd = engine("query", "-n", str(req["n"]), *(["--in", req["community"]] if req.get("community") else []),
+                     *(["--kind", req["kind"]] if req.get("kind") else []), req["q"])
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env())
+        if r.returncode != 0:
+            sys.exit(r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "the search failed")
+        return json.loads(r.stdout)
+
+
+def where(hit: dict) -> str:
+    """Say where a passage is.
+
+    Parameters
+    ----------
+    hit : dict
+        A passage of a result.
+
+    Returns
+    -------
+    str
+        ``p. 38 · block 3``, ``p. 12`` or ``line 140``.
+    """
+    if hit.get("page"):
+        return f"p. {hit['page']}" + (f" · block {hit['block']}" if hit.get("block") else "")
+    return f"line {hit['line']}" if hit.get("line") else ""
+
+
+def show(res: dict) -> None:
+    """Print results for a person: file, community, where, the passage.
+
+    Parameters
+    ----------
+    res : dict
+        The engine's answer.
+    """
+    if res.get("error"):
+        sys.exit(res["error"])
+    if res.get("corrected"):
+        print(f"{D}searched for: {res['corrected']}{X}")
+    if not res["results"]:
+        print("nothing found")
+        return
+    for k, r in enumerate(res["results"], 1):
+        print(f"{B}{k:>2}  {r['title'][:70]}{X}  {D}{r['label'][:30]}{X}")
+        for h in r["hits"][:2]:
+            head = f"{h['heading'][:50]} · " if h.get("heading") and not h["heading"].startswith("p. ") else ""
+            print(f"    {Y}{head}{where(h)}{X}")
+            for line in textwrap.wrap(h["snippet"], 96)[:2]:
+                print(f"    {line}")
+        print(f"    {D}{ns.tilde(r['path'])}{X}")
+    print(f"{D}{res['ms']} ms{X}")
+
+
+def status() -> None:
+    """Print what is indexed, when, and whether the server is running."""
+    if not DB.exists():
+        print("not indexed yet: notes-search setup")
+        return
+    import sqlite3
+    db = sqlite3.connect(DB)
+    files, chunks = db.execute("SELECT (SELECT count(*) FROM files), (SELECT count(*) FROM chunks)").fetchone()
+    when = (db.execute("SELECT value FROM meta WHERE key='indexed'").fetchone() or ["never"])[0]
+    kinds = db.execute("SELECT kind, count(*) FROM files GROUP BY kind ORDER BY 2 DESC").fetchall()
+    print(f"{files} files, {chunks} passages, indexed {when}")
+    print("  " + ", ".join(f"{n} {k}" for k, n in kinds))
+    up = subprocess.run(["systemctl", "--user", "is-active", "-q", "notes-search.service"]).returncode == 0
+    print(f"server: {'running' if up else 'starts on the first query'} ({ns.tilde(SOCK)})")
+
+
+def main() -> None:
+    """Parse the command line and run it."""
+    if len(sys.argv) > 1 and sys.argv[1] in ("setup", "index", "status", "serve"):
+        cmd = sys.argv[1]
+        if cmd == "setup":
+            setup()
+        elif cmd == "status":
+            status()
+        else:   # index, serve: the engine itself, in its environment
+            if not PY.exists():
+                sys.exit("not set up: notes-search setup")
+            os.execve(str(PY), engine(cmd, *sys.argv[2:]), env())
+        return
+    ap = argparse.ArgumentParser(prog="notes-search", description=__doc__.splitlines()[0])
+    ap.add_argument("words", nargs="+")
+    ap.add_argument("-n", type=int, default=20)
+    ap.add_argument("--in", dest="community")
+    ap.add_argument("--pdf", action="store_const", const="pdf", dest="kind")
+    ap.add_argument("--notes", action="store_const", const="notes", dest="kind")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--jsonl", action="store_true")
+    args = ap.parse_args()
+    res = ask(dict(q=" ".join(args.words), n=args.n, community=args.community, kind=args.kind))
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False))
+    elif args.jsonl:   # one line per passage, best files first (the Neovim picker reads this)
+        for rank, r in enumerate(res.get("results", []), 1):
+            for h in r["hits"]:
+                print(json.dumps(dict(rank=rank, path=r["path"], title=r["title"], label=r["label"], kind=r["kind"],
+                                      where=where(h), **h), ensure_ascii=False))
+    else:
+        show(res)
+
+
+if __name__ == "__main__":
+    main()

@@ -5,7 +5,9 @@ Communities are folders: ~/Master/<N>sem/<COURSE>, ~/Master/Notes, ~/Work/<proje
 community is metadata of the file, never a tag.
 
 What counts: notes and documents (.norg .qmd .Rmd .md .tex .ipynb), code, and
-PDFs in reading folders (sources/, books/, papers/, readings/ ...). Each git
+PDFs in reading folders (sources/, books/, papers/, readings/ ...); of a file
+and what is made from it (.qmd and its .tex, a notebook and its PDF, a PDF and
+its Markdown conversion) only the first counts (PAIR_RANK). Each git
 repo decides for itself through its .gitignore (`git ls-files -co
 --exclude-standard`, nested repos read separately), so e.g. only the two PCN
 projects that git keeps are in. Reading PDFs count even when git ignores them:
@@ -34,6 +36,10 @@ SKIP_DIRS = {".git", ".venv", "venv", "env", "node_modules", "__pycache__", "_fr
 SKIP_PARTS = re.compile(r"(^|/)(figures?[^/]*|grafiche|immagini|tabelle|images?|img|plots?|[^/]*_files|_freeze|"
                         r"\.quarto|_extensions|\.tinytex|site_libs|node_modules|\.venv|venv|__pycache__|runs|"
                         r"_site|_book|docs|old_[^/]*|backups?|tests?/(work|fixtures))(/|$)", re.I)
+# A document and the file made from it (same folder, same name) count once: the one it is made from.
+# .qmd/.Rmd render to .tex, .pdf or .ipynb; .tex to .pdf; a notebook exports .pdf or .md; a PDF is
+# converted to .md (slides, books). Code is never part of a pair (a .py next to a notebook differs).
+PAIR_RANK = {".qmd": 0, ".rmd": 0, ".tex": 1, ".ipynb": 2, ".pdf": 3, ".md": 4}
 SKIP_NAMES = re.compile(r"^(LICENSE|CHANGELOG|CODE_OF_CONDUCT|CONTRIBUTING)(\.md)?$|^_quarto|^\.|"
                         r".*\.sync-conflict-", re.I)  # Syncthing's conflict copies: notes-phone status lists them
 KIND = {".norg": "note", ".qmd": "chapter", ".rmd": "chapter", ".md": "markdown", ".tex": "latex",
@@ -231,7 +237,36 @@ def files_of(c: Community) -> list[Path]:
             if f.lower().endswith(".pdf"):
                 p = Path(d) / f
                 pdfs.setdefault((f, p.stat().st_size), p)
-    return out + sorted(pdfs.values())
+    return one_of_pairs(out + sorted(pdfs.values()))
+
+
+def one_of_pairs(paths: list[Path]) -> list[Path]:
+    """Keep one file of each document pair: the one the other is made from.
+
+    Parameters
+    ----------
+    paths : list of Path
+        Files of one community.
+
+    Returns
+    -------
+    list of Path
+        The same files, in order, without those another file in the same
+        folder with the same name renders or converts to (``PAIR_RANK``).
+
+    Examples
+    --------
+    ``assignment.qmd`` and ``assignment.tex`` keep the ``.qmd``;
+    ``lecture7.pdf`` and ``lecture7.md`` (its conversion) keep the ``.pdf``.
+    """
+    best: dict[tuple[Path, str], int] = {}
+    for p in paths:
+        r = PAIR_RANK.get(p.suffix.lower())
+        if r is not None:
+            key = (p.parent, p.stem.lower())
+            best[key] = min(r, best.get(key, r))
+    return [p for p in paths if (r := PAIR_RANK.get(p.suffix.lower())) is None
+            or best[(p.parent, p.stem.lower())] == r]
 
 
 def kind_of(p: Path) -> str:
@@ -275,6 +310,11 @@ def _strip_code_blocks(t: str) -> str:
     return re.sub(r"```.*?```", " ", t, flags=re.S)
 
 
+DIGEST_VERSION = 2    # 2: PDF titles no longer taken from the line after an empty Title
+JUNK_TITLE = re.compile(r"(?i)^(untitled|subject:|author:|microsoft (word|powerpoint)|title:?$|document\d*$|"
+                        r"presentation\d*$|slide \d|\d+$|.*\.(docx?|pptx?|dvi|tex)$)")
+
+
 def digest(p: Path) -> dict:
     """Extract the text the tagger reads from a file.
 
@@ -296,8 +336,10 @@ def digest(p: Path) -> dict:
     title, heads, body = "", [], ""
     if ext == ".pdf":
         info = subprocess.run(["pdfinfo", str(p)], capture_output=True, text=True, errors="replace").stdout
-        m = re.search(r"^Title:\s*(.+)$", info, re.M)
-        title = (m.group(1).strip() if m else "") or p.stem
+        m = re.search(r"^Title:[ \t]*(.*)$", info, re.M)   # an empty Title must not run into the next line
+        title = m.group(1).strip() if m else ""
+        if len(title) < 4 or JUNK_TITLE.match(title):
+            title = p.stem.replace("_", " ")
         if " -- " in p.stem:
             title = p.stem.split(" -- ")[0].replace("_", ":")
         body = subprocess.run(["pdftotext", "-l", "3", str(p), "-"], capture_output=True, text=True,
@@ -377,8 +419,8 @@ def load(refresh: bool = True) -> list[dict]:
                 continue
             key = str(p)
             hit = cache.get(key)
-            if not hit or hit.get("mtime") != mt:
-                hit = dict(digest(p), mtime=mt)
+            if not hit or hit.get("mtime") != mt or hit.get("v") != DIGEST_VERSION:
+                hit = dict(digest(p), mtime=mt, v=DIGEST_VERSION)
                 cache[key] = hit
             rows.append(dict(path=key, community=c.slug, community_label=c.label, community_root=str(c.root),
                              community_kind=c.kind, sem=c.sem, kind=kind_of(p), **hit))
@@ -397,8 +439,8 @@ def load(refresh: bool = True) -> list[dict]:
                 continue
             mt = p.stat().st_mtime
             hit = cache.get(str(p))
-            if not hit or hit.get("mtime") != mt:
-                hit = dict(digest(p), mtime=mt)
+            if not hit or hit.get("mtime") != mt or hit.get("v") != DIGEST_VERSION:
+                hit = dict(digest(p), mtime=mt, v=DIGEST_VERSION)
                 cache[str(p)] = hit
             rows.append(dict(path=str(p), community=c.slug, community_label=c.label, community_root=str(d),
                              community_kind=c.kind, sem=c.sem, kind="note", **hit))

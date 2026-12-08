@@ -1,0 +1,8 @@
+[Unit]
+Description=Notes search: the socket queries arrive on (the server starts on the first one)
+
+[Socket]
+ListenStream=%t/notes-search.sock
+
+[Install]
+WantedBy=sockets.target

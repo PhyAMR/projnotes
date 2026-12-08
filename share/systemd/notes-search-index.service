@@ -1,0 +1,9 @@
+[Unit]
+Description=Bring the notes search index up to date (only changed files are read again)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/notes-search index --quiet
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle

@@ -1,0 +1,7 @@
+[Unit]
+Description=Notes search server (vectors and vocabulary in memory; exits after 30 idle minutes)
+Requires=notes-search.socket
+
+[Service]
+ExecStart=%h/.local/bin/notes-search serve
+Nice=5
