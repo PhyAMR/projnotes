@@ -37,7 +37,7 @@ object Capture {
     fun store(a: MainActivity, base: String, r: PenPadScreen.Result): Content? = runCatching {
         var ink = ""
         r.png?.let { bytes -> a.tree!!.write("$base.png", bytes); ink = "$base.png" }
-        Content(r.text.trim(), ink)
+        Content(r.text.trim(), ink, if (r.text.isBlank()) "" else r.how.ifBlank { Content.TYPED })
     }.onFailure { a.toast("Could not save: ${it.message}") }.getOrNull()
 
     /**
@@ -68,7 +68,8 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
                    private val context: Context?, private val onSave: (Result) -> Boolean) : Screen(a) {
     enum class Mode { NOTE, QUESTION, ANSWER, FLEETING }
     class Context(val text: String, val picture: Bitmap?, val hint: String, val question: Content? = null)
-    class Result(val text: String, val png: ByteArray?, val notHere: Boolean = false)
+    /** [how]: "recognized" when the text came from the recognizer (even if corrected), else "typed". */
+    class Result(val text: String, val png: ByteArray?, val notHere: Boolean = false, val how: String = "")
 
     private var strokes: List<Stroke> = emptyList()
     private var typed = ""
@@ -98,6 +99,8 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
     private var readsView: TextView? = null
     /** The handwriting could not be read: say so on the page, offer typing; a second back leaves. */
     private var unread = false
+    /** The typed text started as what the recognizer read (Correct): it still counts as handwriting. */
+    private var fromReading = false
     private var saving = false
 
     override fun view(): View {
@@ -196,7 +199,11 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
             // ("Type it" and "Correct" are the same width in the mono face)
             line.addView(Ui.btn(a, if (unread) "Type it" else "Correct", quiet = true, small = true) {
                 a.pen.release()
-                if (typed.isBlank()) typed = (if (readOf === strokes) read else null).orEmpty()
+                if (typed.isBlank()) {
+                    val r = if (readOf === strokes) read else null
+                    typed = r.orEmpty()
+                    fromReading = !r.isNullOrBlank()
+                }
                 typing = true
                 a.refresh()
             })
@@ -287,8 +294,13 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
         val png = if (!question && strokes.isNotEmpty()) ink?.png() else null      // questions keep no ink
         val text = typed.ifBlank { if (question && readOf === strokes) read.orEmpty() else "" }.trim()
         if (question && text.isBlank()) { a.toast("Nothing to save yet"); return }
+        val how = when {
+            text.isBlank() -> ""
+            typed.isBlank() || fromReading -> Content.RECOGNIZED      // read by the recognizer, maybe corrected
+            else -> Content.TYPED
+        }
         a.pen.detach()
-        if (onSave(Result(text, png, notHere))) {
+        if (onSave(Result(text, png, notHere, how))) {
             if (question) a.toast("Saved: “$text”")
             a.pop()
         }
@@ -358,7 +370,8 @@ class SheetScreen(a: MainActivity, private val entry: ShelfEntry, private val go
                 "nothere" -> "not answered by the text"
                 else -> review.plan(q).let { if (it.known) "known" else "answered · next review ${it.due}" }
             }
-            val where = if (q.origin == "before") "before reading" else "p. ${q.page + 1}"
+            val where = (if (q.origin == "before") "before reading" else "p. ${q.page + 1}") +
+                if (q.origin == "laptop") " · from the laptop" else ""
             doc.row(gist(q.body, "question"), "$where · $state", "item:${q.id}")
             if (q.body.ink.isNotBlank()) doc.image(loadBitmap(tree, q.body.ink, doc.width), "question", maxH)
             q.answer?.let { ans ->

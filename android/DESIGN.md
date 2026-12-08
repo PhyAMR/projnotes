@@ -349,6 +349,18 @@ sessions recalled on the first try, a question is *known* and comes back rarely.
 Questions you wrote on the laptop (in a `* Questions` section of any note) join the
 same queue.
 
+**Questions and answers from the laptop (built 2026-12-08).** On the laptop, folio and
+`notes-boox ask / answer` write `_boox/laptop.json`: questions asked while reading there
+(shaped like the app's own, `origin: laptop`) and answers to any question of a source.
+The app only reads that file, when it starts and whenever a sync changes it. A laptop
+question joins its source's questions (on its highlight, or on its page when that
+highlight is gone), marked *from the laptop*; a laptop answer answers its question, and
+the reviews then start from the answer's date. Each is taken in once: the source's data
+keeps what was taken (`laptopTaken`), so a laptop question you delete on the Boox doesn't
+come back, an answer you change on the Boox isn't overwritten by the same laptop answer,
+and a new laptop answer (a new date) is taken in again. *Limits:* a laptop question
+edited on the laptop after the Boox took it in stays as it was taken.
+
 **Calibration:** the app counts how often a question you graded *recalled* is missed
 next time, and shows that rate weekly: it tells you whether your grading is too kind.
 
@@ -429,6 +441,7 @@ Boox: notes/_ink/<project>/<slug>/…         Boox: pen strokes per page, pen no
                                             (backed up one way to the laptop's ~/.local/share/boox-ink)
 ~/notes/_boox/review.tsv                    Boox: one line per review (question, date, grade)
 ~/notes/_boox/state.json                    Boox: the source you read last
+~/notes/_boox/laptop.json                   laptop (folio, notes-boox): questions and answers written there
 ~/notes/inbox/phone/boox-<time>.md          Boox: fleeting notes as text (the laptop marks them via: boox)
 ```
 
@@ -443,7 +456,11 @@ PDF, and its ink from `_boox/ink` (and, briefly, `<project>/boox/ink`) to `_ink`
 
 A sheet is ordinary Norg with a meta block (`type: reading-notes`, `source:`,
 `reading:` pointing to the reading card), so `notes-index` searches it and Neovim opens
-it. Handwriting appears in it as *(handwritten, on the Boox)*. Review state stays in
+it. Handwriting appears in it as *(handwritten, on the Boox)*. Text the recognizer read
+from your handwriting (a question, a fleeting note, a Before question; even when you
+corrected it) is in Norg italic, `/like this/`, and typed text plain, as folio shows them;
+a text with a slash of its own stays plain. The data records this as `"how":
+"recognized"` or `"typed"` on each text (missing: typed). Review state stays in
 `review.tsv`, not in the notes, so the notes don't churn.
 
 **The sheet once the PDF has a layout** (the format approved 2026-12-08): Before and
