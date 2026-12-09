@@ -16,7 +16,15 @@ import org.json.JSONObject
  * changed on the Boox isn't overwritten, and a new answer from the laptop (a new date) is
  * taken in again.
  *
+ * A laptop highlight marks the passage a question comes from: the app adds it to the
+ * source's highlights (origin "laptop", the Boox's data being the app's to write) and moves
+ * the questions it names onto it, so they open from the page like questions on your own
+ * highlights. A question the Boox already put on a highlight stays there. Taken in once
+ * ("h:<id>"), so a highlight deleted on the Boox doesn't come back.
+ *
  *     {"version": 1, "written": "…", "sources": {"<slug>": {
+ *        "highlights": [ <shaped like Highlight.json(), origin "laptop">, plus
+ *                        "questions": ["<question id>", …] ],
  *        "questions": [ <shaped like Item.json(), origin "laptop"> ],
  *        "answers": [ {"id": "<question id>", "text": "…", "date": "2026-12-08"} ] }}}
  */
@@ -27,6 +35,29 @@ object Laptop {
     /** Take one source's part of the file into [s] (in memory); true when something changed. */
     fun takeIn(s: Source, part: JSONObject): Boolean {
         var changed = false
+        // highlights first: a question sent with its highlight then finds it
+        val hs = part.optJSONArray("highlights")
+        if (hs != null) for (i in 0 until hs.length()) {
+            val o = hs.optJSONObject(i) ?: continue
+            val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val key = "h:$id"
+            if (key in s.laptopTaken) continue
+            val h = runCatching { Highlight.of(o) }.onFailure { Log.w(TAG, "highlight $id", it) }.getOrNull()
+                ?.takeIf { it.rects.isNotEmpty() } ?: continue
+            if (s.highlights.none { it.id == id })
+                s.highlights.add(Highlight(h.id, h.page, h.rects, h.text, h.created, h.block, h.latex, h.number, "laptop"))
+            val names = o.optJSONArray("questions")
+            if (names != null) for (j in 0 until names.length()) {
+                val k = s.items.indexOfFirst { it.id == names.optString(j) }
+                if (k < 0) continue
+                val q = s.items[k]
+                if (q.highlight.isNotBlank()) continue
+                s.items[k] = Item(q.id, q.kind, h.page, h.bounds(), h.text, q.passageImg, q.created, q.body,
+                    q.answer, q.answered, q.status, h.id, q.origin)
+            }
+            s.laptopTaken.add(key)
+            changed = true
+        }
         val qs = part.optJSONArray("questions")
         if (qs != null) for (i in 0 until qs.length()) {
             val o = qs.optJSONObject(i) ?: continue

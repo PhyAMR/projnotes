@@ -95,11 +95,12 @@ class Item(
 
 /**
  * A highlight: words underlined with the pen, snapped to the PDF's text. One rectangle per
- * line (page fractions, top-left origin), the words, and when.
+ * line (page fractions, top-left origin), the words, and when. [origin] "laptop" marks one
+ * the laptop sent with its questions (`_boox/laptop.json`); it looks and works like your own.
  */
 class Highlight(val id: String, val page: Int, val rects: MutableList<RectF>, var text: String, val created: Long,
                 /** A whole equation from the layout: its block number on the page, its LaTeX and number. */
-                val block: Int = -1, val latex: String = "", val number: String = "") {
+                val block: Int = -1, val latex: String = "", val number: String = "", val origin: String = "") {
     val isEquation get() = block >= 0 && latex.isNotBlank()
 
     fun bounds(): RectF = RectF(rects[0]).also { r -> rects.forEach { r.union(it) } }
@@ -110,6 +111,7 @@ class Highlight(val id: String, val page: Int, val rects: MutableList<RectF>, va
     fun json(): JSONObject = JSONObject().put("id", id).put("page", page).put("text", text).put("created", created)
         .put("rects", JSONArray(rects.map { JSONArray(listOf(it.left, it.top, it.right, it.bottom)) }))
         .apply { if (block >= 0) put("block", block).put("latex", latex).put("number", number) }
+        .apply { if (origin.isNotBlank()) put("origin", origin) }
 
     companion object {
         fun of(o: JSONObject): Highlight {
@@ -117,7 +119,7 @@ class Highlight(val id: String, val page: Int, val rects: MutableList<RectF>, va
             val rects = (0 until a.length()).map { i -> a.getJSONArray(i).let {
                 RectF(it.getDouble(0).toFloat(), it.getDouble(1).toFloat(), it.getDouble(2).toFloat(), it.getDouble(3).toFloat()) } }
             return Highlight(o.getString("id"), o.getInt("page"), rects.toMutableList(), o.optString("text"), o.optLong("created"),
-                o.optInt("block", -1), o.optString("latex"), o.optString("number"))
+                o.optInt("block", -1), o.optString("latex"), o.optString("number"), o.optString("origin"))
         }
     }
 }

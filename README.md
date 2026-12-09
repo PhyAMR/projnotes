@@ -282,7 +282,8 @@ none), a note in its project with the quote, the page and a link back. Folio's
 Reading page writes all three. Questions and answers also go in
 `_boox/laptop.json` (laptop-written, like `shelf.tsv`), which the Boox app
 takes into its own data: a question joins its others, an answer marks it
-answered and starts its reviews. Each is taken in once (the app keeps a record
+answered and starts its reviews, and a passage sent with questions becomes a
+highlight there with those questions on it. Each is taken in once (the app keeps a record
 in the source's data), so a question deleted on the Boox stays deleted and an
 answer changed there isn't overwritten; a new answer from the laptop is.
 

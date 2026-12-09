@@ -361,6 +361,15 @@ come back, an answer you change on the Boox isn't overwritten by the same laptop
 and a new laptop answer (a new date) is taken in again. *Limits:* a laptop question
 edited on the laptop after the Boox took it in stays as it was taken.
 
+**Highlights from the laptop (built 2026-12-09).** `laptop.json` can also carry the
+passage a question comes from, as a highlight (`write_highlight` in `lib/boox.py`: the
+lines' rectangles, its words, and the questions it is for). The app adds it to the
+source's highlights (`origin: laptop`; it looks and works like your own) and moves the
+questions it names onto it, so they open from the page with a tap, like questions on
+your own highlights. A question already on a highlight of yours stays there; a highlight
+deleted on the Boox doesn't come back (`h:<id>` in `laptopTaken`). First used for the
+toggle-switch presentation's questions, each on the sentence it comes from.
+
 **Calibration:** the app counts how often a question you graded *recalled* is missed
 next time, and shows that rate weekly: it tells you whether your grading is too kind.
 
@@ -441,7 +450,7 @@ Boox: notes/_ink/<project>/<slug>/…         Boox: pen strokes per page, pen no
                                             (backed up one way to the laptop's ~/.local/share/boox-ink)
 ~/notes/_boox/review.tsv                    Boox: one line per review (question, date, grade)
 ~/notes/_boox/state.json                    Boox: the source you read last
-~/notes/_boox/laptop.json                   laptop (folio, notes-boox): questions and answers written there
+~/notes/_boox/laptop.json                   laptop (folio, notes-boox): questions, answers and their passages written there
 ~/notes/inbox/phone/boox-<time>.md          Boox: fleeting notes as text (the laptop marks them via: boox)
 ```
 

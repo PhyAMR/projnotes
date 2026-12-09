@@ -17,7 +17,9 @@ What you write about a source on the laptop goes in laptop files: answers in
 your own words in its reading card (``* My answers``), and notes of your own
 in the project (``write_note``). Questions asked on the laptop, and the answers,
 also go in ``_boox/laptop.json`` for the Boox to take into its own data and its
-review schedule (its questions are shaped like the app's items).
+review schedule (its questions are shaped like the app's items). So do the
+passages questions come from (``write_highlight``): the app makes them
+highlights of its own and moves the questions onto them.
 
 Before 2026-12-08 the shelf was ``_shelf/`` and the Boox's files
 ``_boox/{data,sources}/``; those are still read until the app has moved them.
@@ -996,6 +998,61 @@ def write_question(slug: str, text: str, page: int = 0, highlight: str = "") -> 
     d["sources"].setdefault(slug, {"questions": [], "answers": []})["questions"].append(q)
     _save_laptop(d)
     return q["id"]
+
+
+def write_highlight(slug: str, page: int, rects: list[list[float]], text: str, questions: list[str],
+                    block: int = -1, latex: str = "", number: str = "") -> str:
+    """Mark the passage questions come from, for the Boox to highlight.
+
+    The Boox app adds it to the source's highlights (its data is the app's to
+    write) and moves the named questions onto it, so they open from the page
+    like questions on your own highlights. Laptop questions not taken in yet
+    are pointed at it here too.
+
+    Parameters
+    ----------
+    slug : str
+        The source.
+    page : int
+        The page (1-based).
+    rects : list of list of float
+        One ``[x0, y0, x1, y1]`` per line, in page fractions (origin top left).
+    text : str
+        The passage's words (an equation's LaTeX for a whole equation).
+    questions : list of str
+        The ids of the questions it is for.
+    block : int
+        For a whole equation: its block on the page in the layout, else -1.
+    latex : str
+        For a whole equation: its LaTeX.
+    number : str
+        For a whole equation: its number, if it has one.
+
+    Returns
+    -------
+    str
+        The highlight's id.
+    """
+    if slug not in {s.slug for s in sources()}:
+        raise ValueError(f"no source {slug!r}")
+    if not rects or page < 1:
+        raise ValueError("a highlight needs a page and at least one rectangle")
+    h = dict(id=new_id(), page=page - 1, rects=[[round(float(x), 5) for x in r] for r in rects], text=one_paragraph(text),
+             created=int(dt.datetime.now().timestamp() * 1000), origin="laptop", questions=list(questions))
+    if block >= 0:
+        h.update(block=block, latex=latex, number=number)
+    d = laptop_file()
+    part = d["sources"].setdefault(slug, {"questions": [], "answers": []})
+    while h["id"] in {x.get("id") for x in part.get("highlights", [])}:
+        h["id"] = new_id()
+    part.setdefault("highlights", []).append(h)
+    box = [min(r[0] for r in h["rects"]), min(r[1] for r in h["rects"]), max(r[2] for r in h["rects"]),
+           max(r[3] for r in h["rects"])]
+    for q in part.get("questions", []):
+        if q.get("id") in h["questions"] and not q.get("highlight"):
+            q.update(page=h["page"], rect=box, passage=h["text"], highlight=h["id"])
+    _save_laptop(d)
+    return h["id"]
 
 
 def write_answer(slug: str, qid: str, text: str) -> Path:
