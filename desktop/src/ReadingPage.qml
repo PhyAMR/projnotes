@@ -182,10 +182,12 @@ Item {
                     anchors.margins: 10
                     clip: true
                     spacing: 10
-                    model: doc.status === PdfDocument.Ready ? doc.pageCount : 0
+                    // Pages only once the list has a width: behind another tab the page is 0 wide, and
+                    // pages of negative height make the ListView build every page, again and again.
+                    model: doc.status === PdfDocument.Ready && width > 0 ? doc.pageCount : 0
                     cacheBuffer: 1200
                     ScrollBar.vertical: ScrollBar {}
-                    readonly property real pageW: width
+                    readonly property real pageW: Math.max(width, 1)
                     function heightOf(i) {
                         const s = doc.pagePointSize(i)
                         return s.width > 0 ? pageW * s.height / s.width : pageW * 1.3
