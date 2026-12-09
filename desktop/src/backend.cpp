@@ -29,6 +29,10 @@ QVariantMap Backend::parseQuery(const QString &text) {
             out["kind"] = "pdf";
         else if (w == "+notes" || w == "+note")
             out["kind"] = "notes";
+        else if (w == "+mine")
+            out["mine"] = true;
+        else if (w == "+material" || w == "+read")
+            out["mine"] = false;
         else
             words << w;
     }
@@ -160,6 +164,8 @@ void Backend::askByCommand(const QVariantMap &request, const Json &done) {
         args << "--exclude" << file;
     if (request.contains("hits"))
         args << "--hits" << QString::number(request.value("hits").toInt());
+    if (request.contains("mine"))
+        args << (request.value("mine").toBool() ? "--mine" : "--material");
     args << "--" << request.value("q").toString();
     runJson("notes-search", args, done);
 }
@@ -270,23 +276,34 @@ static QString queryOf(const QString &text) {
     return text.simplified().left(400);
 }
 
+// Two asks, your writing and what you read, so the books (most of the index)
+// don't crowd out what you wrote yourself.
 void Backend::findRelated(const QString &key, const QString &text, const QStringList &exclude) {
     const int sequence = ++m_relatedSequence;
-    m_related = {{"key", key}, {"results", QVariantList()}, {"searching", true}};
+    m_related = {{"key", key}, {"yours", QVariantList()}, {"read", QVariantList()}, {"searching", true}};
     emit relatedChanged();
     if (queryOf(text).isEmpty()) {
         m_related["searching"] = false;
         emit relatedChanged();
         return;
     }
-    ask({{"q", queryOf(text)}, {"n", 6}, {"hits", 1}, {"exclude", exclude}}, [=, this](const QJsonObject &answer) {
-        if (sequence != m_relatedSequence)
-            return;
-        m_related = {{"key", key}, {"results", answer.value("results").toArray().toVariantList()}, {"searching", false}};
-        if (answer.contains("error"))
-            m_related["error"] = answer.value("error").toString();
-        emit relatedChanged();
-    });
+    auto *pending = new int(2);
+    for (const bool mine : {true, false}) {
+        ask({{"q", queryOf(text)}, {"n", 6}, {"hits", 1}, {"exclude", exclude}, {"mine", mine}},
+            [=, this](const QJsonObject &answer) {
+                const bool last = --*pending == 0;
+                if (last)
+                    delete pending;
+                if (sequence != m_relatedSequence)
+                    return;
+                m_related[mine ? "yours" : "read"] = answer.value("results").toArray().toVariantList();
+                if (answer.contains("error"))
+                    m_related["error"] = answer.value("error").toString();
+                if (last)
+                    m_related["searching"] = false;
+                emit relatedChanged();
+            });
+    }
 }
 
 void Backend::findPassages(const QString &key, const QString &text, const QString &path) {

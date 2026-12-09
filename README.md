@@ -318,17 +318,36 @@ and opens notes with `notes-open`, so the rules stay here. Install it with
 
 One search for everything: your notes in `~/notes` (Boox sheets included), the
 course notes and books in `~/Master`, `~/Work` and `~/code`, and the reading
-PDFs page by page, about 65,000 passages. It finds by meaning as well as by
+PDFs page by page, about 60,000 passages. It finds by meaning as well as by
 words, and forgives typos:
 
 ```bash
-notes-search why are large ecosystems unstable    # May's book p. 250, your PMLS chapter, Allesina's papers
+notes-search why are large ecosystems unstable    # May's book p. 250, Allesina's papers, the slides
+notes-search --mine birth death master equation   # your chapters only: MTP p. 165, PMLS p. 27
 notes-search teleportaion protocl                 # searched for: teleportation protocol
 notes-search --in infinf --pdf conditional entropy
 notes-search --path BOOK.pdf --hits 4 why are large ecosystems unstable   # the book's best passages
 notes-search --exclude BOOK.pdf why are large ecosystems unstable         # everything but the book
+notes-search status                               # what is indexed, and what to render again
 notes-search setup                                # once: ~150 MB in ~/.local/share/notes-search
 ```
+
+**Yours, and what you read.** Most of what is indexed (about 80% of the
+passages) is material: books, slides and papers in `sources/`, `books/`,
+`papers/`. Every file says whose words it holds, from its folder: *yours*
+(your chapters, projects, code and `~/notes`), *material*, or *transcript*
+(`lectures/`, `transcripts/`). `--mine` (folio: `+mine`) keeps to your
+writing, `--material` to the rest, and folio's Elsewhere shows what you wrote
+first. The results say which is which.
+
+**Your notes are the PDFs you read.** A chapter or report is edited as `.qmd`
+or `.tex` and read as the PDF made from it: the book's PDF in
+`~/Master/Notes/docs/…` for a course's chapters, the PDF beside a report. Search
+reads the source (clean text, its lines) and gives each passage the page of its
+section in the PDF, from the PDF's outline; a result opens the PDF at that page,
+and its source to edit (folio: `Ctrl+E`; Neovim's picker opens the source).
+`notes-search status` lists the sources edited since their PDF was made, whose
+pages may have moved.
 
 The notes search (`Super+Alt+N`, or `<leader>Pn` in Neovim) opens on it: type,
 and the passages come as you type, best files first. A text hit opens at its
@@ -353,7 +372,15 @@ this laptop. Spanish and Italian questions rank lower than English ones.
 
 Of a file and what is made from it (a `.qmd` and its `.tex`, a notebook and its
 PDF, a PDF and its Markdown conversion) only the source is searched, and only
-the source is on the map. `notes-search-index.timer` updates the index every 20
+the source is on the map. Copies stay out too: the `.tex` Quarto keeps next to
+a book (`keep-tex`), `old/`, `baseline/`, latexdiff's `diff/`, the chapters
+lecture-review keeps in `before-review/`, a coloured copy of a book, a download
+saved twice (`x (1).pdf`), an exercise beside its solutions, a bibliography
+page with nothing on it, and of material with the same name (last year's
+slides and this year's) the newest. Folders inside a project can be left out
+in `_tags/exclude.txt` too (other students' homework in a course export).
+Titles shared by several files get their project's name, and their folder when
+that isn't enough: `ASPA · References`, `ML · code/README`. `notes-search-index.timer` updates the index every 20
 minutes, reading only changed files again (the first run took 140 s). Queries go
 to a small server (`notes-search.socket`) that systemd starts on the first one,
 answers in about 0.1 s, and exits after 30 idle minutes.

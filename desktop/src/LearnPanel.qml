@@ -30,10 +30,15 @@ ScrollView {
     property string doneNote: ""
 
     readonly property bool isQuestion: sel !== null && sel.kind === "question"
-    // Close enough to be worth a look (cosine of the best passage), one per title.
-    readonly property var related: backend.related.key === selId && elsewhere
-                                   ? (backend.related.results || []).filter((r, k, all) => r.sim >= 0.35
-                                         && all.findIndex(x => x.title === r.title) === k).slice(0, 4) : []
+    // Close enough to be worth a look (cosine of the best passage), one per title: what you
+    // wrote first, then a few of what you read (most of the index, so it gets a higher bar).
+    function closest(list, bar, n) {
+        return (list || []).filter((r, k, all) => r.sim >= bar && all.findIndex(x => x.title === r.title) === k).slice(0, n)
+    }
+    readonly property bool mine: backend.related.key === selId && elsewhere
+    readonly property var relatedYours: mine ? closest(backend.related.yours, 0.35, 4) : []
+    readonly property var relatedRead: mine ? closest(backend.related.read, 0.4, 3) : []
+    readonly property var related: relatedYours.concat(relatedRead)
     readonly property bool relatedLoading: backend.related.key === selId && !!backend.related.searching
     // One row per block: a long block is several passages in the index.
     readonly property var found: backend.passages.key === selId
@@ -247,9 +252,30 @@ ScrollView {
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
+            Label {
+                visible: panel.relatedYours.length > 0 && panel.relatedRead.length > 0
+                text: qsTr("What you wrote")
+                color: theme.muted
+                font.pixelSize: 11
+            }
             Repeater {
-                model: panel.related
-                delegate: Rectangle {
+                model: panel.relatedYours
+                delegate: related
+            }
+            Label {
+                visible: panel.relatedRead.length > 0
+                text: qsTr("What you read")
+                color: theme.muted
+                font.pixelSize: 11
+                Layout.topMargin: 4
+            }
+            Repeater {
+                model: panel.relatedRead
+                delegate: related
+            }
+            Component {
+                id: related
+                Rectangle {
                     id: hit
                     required property var modelData
                     readonly property var first: modelData.hits[0] || {}
@@ -258,7 +284,9 @@ ScrollView {
                     radius: Math.min(5, theme.radius)
                     color: over.hovered ? Qt.alpha(theme.selection, 0.5) : "transparent"
                     HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: backend.open(hit.modelData.path, hit.first.line || 0, hit.first.page || 0) }
+                    // your chapters in the PDF you read them in, at the page
+                    TapHandler { onTapped: hit.modelData.read ? backend.open(hit.modelData.read, 0, hit.first.page || 1)
+                                                              : backend.open(hit.modelData.path, hit.first.line || 0, hit.first.page || 0) }
                     ColumnLayout {
                         id: col
                         anchors.left: parent.left

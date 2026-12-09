@@ -5,6 +5,7 @@
        -n N                          how many files (20)
        --in COMMUNITY                only one community (pmls, infinf …)
        --pdf | --notes               only PDFs, or only text files
+       --mine | --material           only your own writing, or only what you read
        --path FILE                   only that file: its best passages (with --hits N, 3)
        --exclude FILE                leave a file out (again for more)
        --json | --jsonl              for programs: one object, or one line per passage
@@ -16,8 +17,10 @@ Words are matched with BM25 (word forms and accents folded, headings count
 double, a misspelt word also matches the closest words the notes have), and
 meaning with static word vectors (potion-retrieval-32M, model2vec); both
 rankings are fused. It searches the corpus (notes, Boox sheets, course notes,
-books, reading PDFs; of a .qmd and its .tex or PDF only the source), and shelf
-PDFs through their notes-ocr layout. No network, no LLM. lib/notesearch.py
+books, reading PDFs; of a .qmd and its .tex or PDF only the source, copies
+left out), and shelf PDFs through their notes-ocr layout. Your chapters and
+reports are found in their source and shown in the PDF you read them in, at
+the page; `status` lists those edited since their PDF was made. No network, no LLM. lib/notesearch.py
 has the details; queries go to a small server that systemd starts on the first
 one (notes-search.socket) and that exits after 30 idle minutes.
 """
@@ -28,6 +31,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -111,7 +115,7 @@ def ask(req: dict) -> dict:
     Parameters
     ----------
     req : dict
-        ``{"q", "n", "community", "kind", "path", "exclude", "hits"}``.
+        ``{"q", "n", "community", "kind", "path", "exclude", "hits", "mine"}``.
 
     Returns
     -------
@@ -137,7 +141,8 @@ def ask(req: dict) -> dict:
                      *(["--kind", req["kind"]] if req.get("kind") else []),
                      *(["--path", req["path"]] if req.get("path") else []),
                      *[a for x in req.get("exclude") or [] for a in ("--exclude", x)],
-                     "--hits", str(req.get("hits", 3)), "--", req["q"])
+                     "--hits", str(req.get("hits", 3)),
+                     *({True: ["--mine"], False: ["--material"]}.get(req.get("mine"), [])), "--", req["q"])
         r = subprocess.run(cmd, capture_output=True, text=True, env=env())
         if r.returncode != 0:
             sys.exit(r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "the search failed")
@@ -178,13 +183,17 @@ def show(res: dict) -> None:
         print("nothing found")
         return
     for k, r in enumerate(res["results"], 1):
-        print(f"{B}{k:>2}  {r['title'][:70]}{X}  {D}{r['label'][:30]}{X}")
+        whose = {"material": " · material", "transcript": " · transcript"}.get(r.get("role", ""), "")
+        print(f"{B}{k:>2}  {r['title'][:70]}{X}  {D}{r['label'][:30]}{whose}{X}")
         for h in r["hits"][:2]:
             head = f"{h['heading'][:50]} · " if h.get("heading") and not h["heading"].startswith("p. ") else ""
             print(f"    {Y}{head}{where(h)}{X}")
             for line in textwrap.wrap(h["snippet"], 96)[:2]:
                 print(f"    {line}")
-        print(f"    {D}{ns.tilde(r['path'])}{X}")
+        if r.get("read"):   # read in the PDF, edited in the source
+            print(f"    {D}{ns.tilde(r['read'])}   edit: {ns.tilde(r['path'])}{' (newer than the PDF)' if r.get('stale') else ''}{X}")
+        else:
+            print(f"    {D}{ns.tilde(r['path'])}{X}")
     print(f"{D}{res['ms']} ms{X}")
 
 
@@ -193,13 +202,23 @@ def status() -> None:
     if not DB.exists():
         print("not indexed yet: notes-search setup")
         return
-    import sqlite3
     db = sqlite3.connect(DB)
     files, chunks = db.execute("SELECT (SELECT count(*) FROM files), (SELECT count(*) FROM chunks)").fetchone()
     when = (db.execute("SELECT value FROM meta WHERE key='indexed'").fetchone() or ["never"])[0]
     kinds = db.execute("SELECT kind, count(*) FROM files GROUP BY kind ORDER BY 2 DESC").fetchall()
     print(f"{files} files, {chunks} passages, indexed {when}")
     print("  " + ", ".join(f"{n} {k}" for k, n in kinds))
+    try:
+        roles = db.execute("""SELECT f.role, count(DISTINCT f.path), count(c.id) FROM files f
+                              LEFT JOIN chunks c ON c.path = f.path GROUP BY f.role ORDER BY 3 DESC""").fetchall()
+        print("  " + ", ".join(f"{r or 'yours'}: {n} files, {c} passages" for r, n, c in roles))
+        stale = [p for (p,) in db.execute("SELECT path FROM files WHERE stale ORDER BY path")]
+    except sqlite3.OperationalError:     # an index from before roles: the next run adds them
+        stale = []
+    if stale:
+        print(f"edited since their PDF was made (render them to read the new text): {len(stale)}")
+        for p in stale:
+            print(f"  {ns.tilde(p)}")
     up = subprocess.run(["systemctl", "--user", "is-active", "-q", "notes-search.service"]).returncode == 0
     print(f"server: {'running' if up else 'starts on the first query'} ({ns.tilde(SOCK)})")
 
@@ -226,18 +245,21 @@ def main() -> None:
     ap.add_argument("--path", type=lambda x: os.path.abspath(os.path.expanduser(x)))
     ap.add_argument("--exclude", action="append", type=lambda x: os.path.abspath(os.path.expanduser(x)))
     ap.add_argument("--hits", type=int, default=3)
+    ap.add_argument("--mine", action="store_const", const=True, default=None)
+    ap.add_argument("--material", action="store_const", const=False, dest="mine")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--jsonl", action="store_true")
     args = ap.parse_args()
     res = ask(dict(q=" ".join(args.words), n=args.n, community=args.community, kind=args.kind,
-                   path=args.path, exclude=args.exclude, hits=args.hits))
+                   path=args.path, exclude=args.exclude, hits=args.hits, mine=args.mine))
     if args.json:
         print(json.dumps(res, ensure_ascii=False))
     elif args.jsonl:   # one line per passage, best files first (the Neovim picker reads this)
         for rank, r in enumerate(res.get("results", []), 1):
             for h in r["hits"]:
                 print(json.dumps(dict(rank=rank, path=r["path"], title=r["title"], label=r["label"], kind=r["kind"],
-                                      where=where(h), **h), ensure_ascii=False))
+                                      role=r.get("role", ""), read=r.get("read", ""), where=where(h), **h),
+                                 ensure_ascii=False))
     else:
         show(res)
 

@@ -58,8 +58,9 @@ be installed (`~/code/projnotes/install.sh`) and the search set up
 | `F5`, `Ctrl+R` | everywhere | load the page again |
 | `?`, `F1` | everywhere | every key |
 | `Q`, `Ctrl+Q` | everywhere | quit |
-| `↑` `↓`, `Enter` | Search | choose a result, open it (a PDF at its page) |
-| `@pmls` `+pdf` `+notes` | Search | only one project, only PDFs, only notes |
+| `↑` `↓`, `Enter` | Search | choose a result, open it (a PDF at its page; your chapter in its book's PDF) |
+| `Ctrl+E` | Search | edit the source of a chapter or report, at the passage |
+| `@pmls` `+pdf` `+notes` `+mine` | Search | only one project, only PDFs, only notes, only your own writing |
 | `Escape`, `Escape` | Search | clear the query, then leave the field |
 | `A` | Map | show or hide archived projects |
 | `Tab`, `Shift+Tab` | Map | next or previous project |
@@ -102,7 +103,11 @@ Plain keys (`1`, `?`, `Q`) are typing while a text field has the cursor.
 - *Elsewhere* searches with the entry's words and what it was written on
   (the passage, the printed block, else the source's title), leaves out the
   source's own files and its project's page, and shows what is close in
-  meaning (cosine ≥ 0.35).
+  meaning: what you wrote first (cosine ≥ 0.35), then a few of what you read
+  (≥ 0.4), since books and slides are most of the index.
+- Search marks each result *yours*, *read* (material) or *said* (a
+  transcript). Your chapters open in the PDF you read them in, at the page of
+  the passage; `Ctrl+E` opens their source instead.
 - The map's layout is computed by `notes-map` and stays the same between
   runs while the links don't change; each project keeps its three strongest
   links.

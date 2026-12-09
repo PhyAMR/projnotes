@@ -4,7 +4,9 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // Search by meaning and by words, as you type (notes-search). Results are
-// files; the chosen one shows its best passages, and each opens where it is.
+// files; the chosen one shows its best passages, and each opens where it is:
+// your chapters and reports in the PDF you read them in, at the page (Enter),
+// or in their source to edit (Ctrl+E). +mine keeps to your own writing.
 Item {
     id: page
     signal showMap()
@@ -14,7 +16,14 @@ Item {
     function openHit(r, h) {
         if (!r) return
         h = h || (r.hits && r.hits.length ? r.hits[0] : {})
-        backend.open(r.path, h.line || 0, h.page || 0)
+        if (r.read) backend.open(r.read, 0, h.page || 1)        // read where you read it
+        else backend.open(r.path, h.line || 0, h.page || 0)
+    }
+    // The source of a chapter or report, at the passage, to edit.
+    function editHit(r, h) {
+        if (!r) return
+        h = h || (r.hits && r.hits.length ? r.hits[0] : {})
+        backend.open(r.path, h.line || 0, r.read ? 0 : h.page || 0)
     }
     readonly property var current: list.currentIndex >= 0 && list.currentIndex < backend.results.length
                                    ? backend.results[list.currentIndex] : null
@@ -34,12 +43,18 @@ Item {
             id: field
             Layout.fillWidth: true
             font.pixelSize: 18
-            placeholderText: qsTr("Search notes, books and PDFs: a question, a few words, @pmls +pdf")
+            placeholderText: qsTr("Search notes, books and PDFs: a question, a few words, @pmls +pdf +mine")
             onTextChanged: debounce.restart()
             Keys.onDownPressed: list.incrementCurrentIndex()
             Keys.onUpPressed: list.decrementCurrentIndex()
             Keys.onReturnPressed: page.openHit(page.current)
             Keys.onEnterPressed: page.openHit(page.current)
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_E && (event.modifiers & Qt.ControlModifier)) {
+                    page.editHit(page.current)
+                    event.accepted = true
+                }
+            }
             // Escape clears the query; on an empty field it leaves it, so plain keys (2, ?, Q) work.
             Keys.onEscapePressed: text === "" ? page.forceActiveFocus() : text = ""
         }
@@ -65,8 +80,8 @@ Item {
                 Layout.fillWidth: true
             }
             Repeater {
-                model: ["why are large ecosystems unstable", "@qic teleportation with a noisy Bell pair",
-                        "+pdf Landauer erasing a bit", "condtional entropy chain rule"]
+                model: ["why are large ecosystems unstable", "+mine birth death master equation",
+                        "@qic teleportation with a noisy Bell pair", "condtional entropy chain rule"]
                 delegate: Label {
                     required property string modelData
                     text: "→  " + modelData
@@ -116,10 +131,13 @@ Item {
                         spacing: 2
                         RowLayout {
                             Layout.fillWidth: true
+                            // Yours or what you read: your writing in the theme's colour, the rest muted.
                             Label {
-                                text: row.modelData.kind === "pdf" ? "PDF" : row.modelData.kind === "note" ? "note" : "text"
+                                text: row.modelData.role === "material" ? qsTr("read") : row.modelData.role === "transcript"
+                                      ? qsTr("said") : qsTr("yours")
                                 font.pixelSize: 10
-                                color: theme.muted
+                                font.weight: row.modelData.role === "yours" ? Font.DemiBold : Font.Normal
+                                color: row.modelData.role === "yours" ? theme.accent : theme.muted
                                 Layout.preferredWidth: 30
                             }
                             Label {
@@ -187,18 +205,32 @@ Item {
                         Layout.topMargin: 6
                     }
                     Label {
-                        text: page.current ? page.current.path.replace(/^\/home\/[^/]+/, "~") : ""
+                        text: !page.current ? "" : (page.current.read || page.current.path).replace(/^\/home\/[^/]+/, "~")
                         font.pixelSize: 11
                         color: theme.muted
                         wrapMode: Text.WrapAnywhere
                         Layout.fillWidth: true
                     }
+                    Label {
+                        visible: page.current !== null && !!page.current.stale
+                        text: qsTr("Edited since this PDF was made: render it to read the new text.")
+                        font.pixelSize: 11
+                        color: theme.accent
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
                     RowLayout {
                         spacing: 8
                         Button {
-                            text: qsTr("Open")
+                            text: page.current && page.current.read ? qsTr("Read (Enter)") : qsTr("Open")
                             highlighted: true
                             onClicked: page.openHit(page.current)
+                        }
+                        Button {
+                            text: qsTr("Edit the source (Ctrl+E)")
+                            flat: true
+                            visible: page.current !== null && !!page.current.read
+                            onClicked: page.editHit(page.current)
                         }
                         Button {
                             text: qsTr("Only in %1").arg(page.current ? page.current.label : "")

@@ -21,9 +21,10 @@ Rectangle {
             ["Q · Ctrl+Q", qsTr("Quit")]]],
         [qsTr("Search"), [
             ["↑ ↓", qsTr("Choose a result")],
-            ["Enter", qsTr("Open it: a note in Neovim, a PDF at its page")],
+            ["Enter", qsTr("Open it: a note in Neovim, a PDF (or your chapter's PDF) at its page")],
+            ["Ctrl+E", qsTr("Edit the source of a chapter or report")],
             [qsTr("click a passage"), qsTr("Open that passage")],
-            ["@pmls  +pdf  +notes", qsTr("Only one project, only PDFs, only notes")],
+            ["@pmls  +pdf  +notes  +mine", qsTr("Only one project, only PDFs, only notes, only your writing")],
             ["Escape · Escape", qsTr("Clear the query, then leave the field")]]],
         [qsTr("Map"), [
             ["A", qsTr("Show or hide archived projects")],

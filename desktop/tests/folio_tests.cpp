@@ -25,6 +25,9 @@ private slots:
         QCOMPARE(q.value("kind").toString(), QString("pdf"));
         QVERIFY(!Backend::parseQuery("plain words").contains("community"));
         QCOMPARE(Backend::parseQuery("+notes x").value("kind").toString(), QString("notes"));
+        QCOMPARE(Backend::parseQuery("+mine x").value("mine").toBool(), true);
+        QCOMPARE(Backend::parseQuery("+material x").value("mine").toBool(), false);
+        QVERIFY(!Backend::parseQuery("x").contains("mine"));
     }
 
     void searchesThroughTheSocket()
@@ -211,12 +214,21 @@ printf '%s\n' "$@" > '%1/args'; echo /n/pmls/x.norg)").arg(dir.path()));
             });
         });
         Backend backend(nullptr, dir.path(), path);
+        // two asks: your writing, then what you read
         backend.findRelated("q1", "why   are large\necosystems unstable", {"/n/may.pdf", "/n/pmls/boox/may.norg"});
-        QTRY_COMPARE(backend.related().value("results").toList().size(), 1);
+        QTRY_VERIFY(!backend.related().value("searching").toBool());
+        QCOMPARE(backend.related().value("yours").toList().size(), 1);
+        QCOMPARE(backend.related().value("read").toList().size(), 1);
         QCOMPARE(backend.related().value("key").toString(), QString("q1"));
-        QCOMPARE(requests.last().value("q").toString(), QString("why are large ecosystems unstable"));
-        QCOMPARE(requests.last().value("exclude").toArray().size(), 2);
-        QVERIFY(!requests.last().contains("path"));
+        QCOMPARE(requests.size(), 2);
+        QSet<bool> mine;
+        for (const auto &r : requests) {
+            QCOMPARE(r.value("q").toString(), QString("why are large ecosystems unstable"));
+            QCOMPARE(r.value("exclude").toArray().size(), 2);
+            QVERIFY(!r.contains("path"));
+            mine << r.value("mine").toBool();
+        }
+        QCOMPARE(mine, QSet<bool>({true, false}));
 
         backend.findPassages("q1", "why are large ecosystems unstable", "/n/may.pdf");
         QTRY_COMPARE(backend.passages().value("hits").toList().size(), 1);
@@ -228,15 +240,24 @@ printf '%s\n' "$@" > '%1/args'; echo /n/pmls/x.norg)").arg(dir.path()));
     void searchesWithinASourceByCommand()
     {
         QTemporaryDir dir;
-        script(dir, "notes-search", QString(R"(printf '%s\n' "$@" > '%1/args'; echo '{"results":[],"ms":1}')").arg(dir.path()));
+        // Elsewhere asks twice at once: each call keeps its arguments in a file of its own.
+        script(dir, "notes-search", QString(R"(printf '%s\n' "$@" > '%1/args.'$$; echo '{"results":[],"ms":1}')").arg(dir.path()));
         Backend backend(nullptr, dir.path(), dir.filePath("none.sock"));
         backend.findRelated("n1", "-dashes first", {"/n/a.pdf"});
         QTRY_VERIFY(!backend.related().value("searching").toBool());
-        QFile f(dir.filePath("args"));
-        QVERIFY(f.open(QIODevice::ReadOnly));
-        const auto a = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
-        QVERIFY(a.contains("--exclude") && a.contains("/n/a.pdf"));
-        QCOMPARE(a.mid(a.size() - 2), QStringList({"--", "-dashes first"}));
+        const auto calls = QDir(dir.path()).entryList({"args.*"}, QDir::Files);
+        QCOMPARE(calls.size(), 2);
+        QStringList flags;
+        for (const auto &name : calls) {
+            QFile f(dir.filePath(name));
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const auto a = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+            QVERIFY(a.contains("--exclude") && a.contains("/n/a.pdf"));
+            QCOMPARE(a.mid(a.size() - 2), QStringList({"--", "-dashes first"}));
+            flags << (a.contains("--mine") ? "mine" : a.contains("--material") ? "material" : "none");
+        }
+        flags.sort();
+        QCOMPARE(flags, QStringList({"material", "mine"}));
     }
 
     // Answers and notes go to notes-boox, a leading dash kept as text.

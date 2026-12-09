@@ -9,10 +9,17 @@ model2vec, rapidfuzz, numpy; no PyTorch), started by ``notes-search``::
 
 What is searched: every corpus file (lib/corpus.py: notes in ~/notes, Boox
 sheets included, course notes and books in ~/Master, ~/Work and ~/code, one
-file of each source/output pair), text files section by section, notebooks by
-their Markdown cells, PDFs page by page (pdftotext). A PDF on the Boox shelf
-that notes-ocr has read is searched through its layout instead: equations
-as LaTeX, and each hit knows its page and block.
+file of each source/output pair, copies left out), text files section by
+section, notebooks by their Markdown cells, PDFs page by page (pdftotext). A
+PDF on the Boox shelf that notes-ocr has read is searched through its layout
+instead: equations as LaTeX, and each hit knows its page and block.
+
+Each file says whose words it holds (``role``: yours, material, transcript),
+and a query can ask for yours only. Your chapters and reports are read as
+PDFs: a source with a rendered PDF (``read``) is searched in its own text, and
+each passage gets the page of its section in that PDF (from the PDF's
+outline), so a hit opens the PDF where you read it and the source where you
+edit it.
 
 How a query is answered:
 
@@ -38,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 import os
 import re
@@ -54,7 +62,7 @@ sys.path.insert(0, str(LIB))
 import corpus  # noqa: E402  (stdlib only)
 import notesys as ns  # noqa: E402
 
-VERSION = 1
+VERSION = 2          # 2: roles, the PDF a source is read in, its pages
 MODEL_REPO, MODEL_REV = "minishlab/potion-retrieval-32M", "6fc8051fab2a1e0ee76689cf08c853792ac285e7"
 HOME = Path(os.environ.get("NOTES_SEARCH_HOME") or ns.HOME / ".local/share/notes-search")
 DB = Path(os.environ.get("XDG_CACHE_HOME") or ns.HOME / ".cache") / "notes-search" / "index.sqlite"
@@ -245,6 +253,95 @@ def layout_passages(layout: Path) -> list[dict]:
     return out
 
 
+def outline(pdf: Path) -> list[tuple[int, int, str]]:
+    """Read a PDF's outline (its bookmarks: chapters and sections).
+
+    Parameters
+    ----------
+    pdf : Path
+        The PDF.
+
+    Returns
+    -------
+    list of (int, int, str)
+        Depth, page (1-based) and title of each entry, in order; empty when
+        it has none.
+    """
+    try:
+        xml = subprocess.run(["pdftohtml", "-xml", "-i", "-stdout", "-f", "1", "-l", "1", str(pdf)],
+                             capture_output=True, text=True, errors="replace", timeout=120).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    m = re.search(r"<outline>.*</outline>", xml, re.S)
+    out, depth = [], 0
+    for t in re.finditer(r'<outline>|</outline>|<item page="(\d+)">(.*?)</item>', m.group(0) if m else "", re.S):
+        if t.group(0) == "<outline>":
+            depth += 1
+        elif t.group(0) == "</outline>":
+            depth -= 1
+        else:
+            out.append((depth, int(t.group(1)), html.unescape(re.sub(r"<[^>]+>", "", t.group(2))).strip()))
+    return out
+
+
+def _norm(t: str) -> str:
+    """Reduce a heading to its words, so the source's and the PDF's compare.
+
+    Parameters
+    ----------
+    t : str
+        A heading.
+
+    Returns
+    -------
+    str
+        Lower-case words, no maths markup or punctuation.
+    """
+    t = re.sub(r"\\[a-zA-Z]+|[$\\{}^_]", " ", html.unescape(t))
+    return " ".join(re.findall(r"\w+", t.lower()))
+
+
+def place_on_pages(passages: list[dict], items: list[tuple[int, int, str]], title: str, whole: bool) -> None:
+    """Give a source's passages the PDF page where you read them.
+
+    A chapter's range is its entry in the book's outline up to the next
+    entry at its depth; each section heading is then found in that range
+    (from the last one found on), and its passages take its page. A document
+    rendered on its own (``whole``) uses the whole outline.
+
+    Parameters
+    ----------
+    passages : list of dict
+        From ``text_passages``, in reading order; ``page`` is set in place.
+    items : list of (int, int, str)
+        The PDF's outline.
+    title : str
+        The source's title, as its chapter is named in the outline.
+    whole : bool
+        The PDF is this source alone, not a book of chapters.
+    """
+    from rapidfuzz import fuzz
+    want = _norm(title)
+    start = next((i for i, (_, _, x) in enumerate(items) if want and fuzz.ratio(_norm(x), want) >= 90), None)
+    if start is not None:
+        depth = items[start][0]
+        end = next((k for k in range(start + 1, len(items)) if items[k][0] <= depth), len(items))
+        scope, page = items[start:end], items[start][1]
+    elif whole:
+        scope, page = items, 1
+    else:
+        return                       # not found in the book: no page rather than a wrong one
+    at = 0
+    for c in passages:
+        h = _norm(c.get("heading") or "")
+        if h:
+            found = next((k for k in list(range(at, len(scope))) + list(range(at))
+                          if fuzz.ratio(_norm(scope[k][2]), h) >= 90), None)
+            if found is not None:
+                at, page = found, scope[found][1]
+        c["page"] = page
+
+
 def title_of(f: dict) -> str:
     """Give a file's title, or its name when the title is a PDF's junk metadata.
 
@@ -339,11 +436,15 @@ def connect() -> sqlite3.Connection:
     """
     DB.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(DB, timeout=60)
+    db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);")
+    v = db.execute("SELECT value FROM meta WHERE key='version'").fetchone()
+    if v and int(v[0]) != VERSION:   # files and passages read again; the vectors stay (a passage's text is its key)
+        db.executescript("DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS chunks; DROP TABLE IF EXISTS files; "
+                         "DROP TABLE IF EXISTS words;")
     db.executescript("""
-        PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
         CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER, kind TEXT,
-            community TEXT, label TEXT, title TEXT, pref INTEGER, source TEXT);
+            community TEXT, label TEXT, title TEXT, pref INTEGER, source TEXT, role TEXT, read TEXT,
+            stale INTEGER);
         CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, path TEXT, line INTEGER, page INTEGER,
             block INTEGER, heading TEXT, body TEXT, hash TEXT);
         CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path);
@@ -357,9 +458,6 @@ def connect() -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS vecs(hash TEXT PRIMARY KEY, v BLOB);
         CREATE TABLE IF NOT EXISTS words(w TEXT PRIMARY KEY, df INTEGER);
     """)
-    v = db.execute("SELECT value FROM meta WHERE key='version'").fetchone()
-    if v and int(v[0]) != VERSION:                      # passages cut differently: start over
-        db.executescript("DELETE FROM chunks; DELETE FROM files; DELETE FROM vecs; DELETE FROM words;")
     db.execute("INSERT OR REPLACE INTO meta VALUES ('version', ?)", (str(VERSION),))
     db.commit()   # never leave a write open: the server's connection would lock the indexer out
     return db
@@ -408,6 +506,7 @@ def index(quiet: bool = False) -> None:
     db = connect()
     known = {p: (m, s, src) for p, m, s, src in db.execute("SELECT path, mtime, size, source FROM files")}
     layouts = shelf_layouts()
+    outlines: dict[str, list] = {}
     files = [f for f in corpus.load() if f["kind"] in TEXT_KINDS]
     have = {f["path"] for f in files}
     files += [f for f in own_notes() if f["path"] not in have]
@@ -423,9 +522,12 @@ def index(quiet: bool = False) -> None:
             continue
         src = str(layouts.get(path, ""))
         src_m = Path(src).stat().st_mtime if src else 0
-        mtime = max(st.st_mtime, src_m)
+        read = f.get("read") or ""
+        read_m = Path(read).stat().st_mtime if read and Path(read).exists() else 0
+        mtime = max(st.st_mtime, src_m, read_m)          # a new render moves the pages
         if known.get(path) == (mtime, st.st_size, src):
-            db.execute("UPDATE files SET title=? WHERE path=? AND title<>?", (title_of(f), path, title_of(f)))
+            db.execute("UPDATE files SET title=?, role=?, stale=? WHERE path=?",
+                       (title_of(f), f.get("role") or "yours", int(bool(f.get("stale"))), path))
             continue
         for (body,) in db.execute("SELECT body FROM chunks WHERE path=?", (path,)):
             words_delta.subtract(set(WORD.findall(body.lower())))
@@ -436,14 +538,19 @@ def index(quiet: bool = False) -> None:
             passages = pdf_passages(p)
         else:
             passages = text_passages(p)
+            if read:
+                if read not in outlines:
+                    outlines[read] = outline(Path(read))
+                place_on_pages(passages, outlines[read], f.get("own_title") or f.get("title") or "",
+                               whole=Path(read).stem == p.stem)
         for c in passages:
             db.execute("INSERT INTO chunks(path, line, page, block, heading, body, hash) VALUES (?,?,?,?,?,?,?)",
                        (path, c.get("line"), c.get("page"), c.get("block"), c["heading"], c["body"],
                         digest(c["heading"] + " " + c["body"])))
             words_delta.update(set(WORD.findall(c["body"].lower())))
-        db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?,?,?,?)",
+        db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                    (path, mtime, st.st_size, f["kind"], f["community"], f.get("community_label") or f["community"],
-                    title_of(f), preference(path), src))
+                    title_of(f), preference(path), src, f.get("role") or "yours", read, int(bool(f.get("stale")))))
         changed += 1
         if not quiet and changed % 50 == 0:
             log(f"  {changed} files read …")
@@ -529,7 +636,8 @@ class Engine:
         return out
 
     def query(self, q: str, n: int = 20, community: str | None = None, kind: str | None = None,
-              path: str | None = None, exclude: list[str] | None = None, hits: int = 3) -> dict:
+              path: str | None = None, exclude: list[str] | None = None, hits: int = 3,
+              mine: bool | None = None) -> dict:
         """Answer a query.
 
         Parameters
@@ -549,13 +657,18 @@ class Engine:
             Leave these files out (for "what do my other notes say?").
         hits : int
             Up to how many passages per file.
+        mine : bool or None
+            True: only your own writing; False: only what you read (material,
+            transcripts); None: both.
 
         Returns
         -------
         dict
             ``{"query", "corrected", "results": [{"path", "title", "community",
-            "label", "kind", "score", "hits": [{"line", "page", "block",
-            "heading", "snippet"}]}], "ms"}``.
+            "label", "kind", "role", "read", "stale", "score", "sim", "hits":
+            [{"line", "page", "block", "heading", "snippet", "sim"}]}], "ms"}``;
+            ``read`` is the PDF a source is read in (its hits' pages are
+            that PDF's), empty when the file is read as it is.
         """
         import numpy as np
         t0 = time.time()
@@ -563,7 +676,7 @@ class Engine:
         terms = [t for t in re.findall(r"[^\W_]+", q.lower()) if t]
         fixes = self.corrections(terms)
         corrected = " ".join(fixes[t][1] if self.vocab.get(t, 0) == 0 and len(fixes[t]) > 1 else t for t in terms)
-        pool = 1500 if (community or kind or exclude) else 400
+        pool = 1500 if (community or kind or exclude or mine is not None) else 400
         score: dict[int, float] = {}
         cosine: dict[int, float] = {}                  # how close in meaning, for "is this about anything here?"
         # One file: rank its own passages only, so a long book's best page
@@ -604,7 +717,7 @@ class Engine:
         marks = ",".join("?" * len(ranked))
         info = {r[0]: r[1:] for r in self.db.execute(
             f"""SELECT c.id, c.path, c.line, c.page, c.block, c.heading, c.body, c.hash, f.title, f.community,
-                       f.label, f.kind, f.pref
+                       f.label, f.kind, f.pref, f.role, f.read, f.stale
                 FROM chunks c JOIN files f ON f.path = c.path WHERE c.id IN ({marks})""", ranked)}
         best_of_hash: dict[str, int] = {}
         for i in ranked:
@@ -620,12 +733,15 @@ class Engine:
         for i in ranked:
             if i not in info or best_of_hash.get(info[i][6]) != i:
                 continue
-            path_, line, page, block, heading, body, _, title, com, label, k, _ = info[i]
+            path_, line, page, block, heading, body, _, title, com, label, k, _, role, read, stale = info[i]
             if (community and com != community) or (path and path != path_) or (exclude and path_ in skip):
+                continue
+            if mine is not None and (role == "yours") != mine:
                 continue
             if kind and not (k == kind or (kind == "notes" and k != "pdf")):
                 continue
             f = files.setdefault(path_, dict(path=path_, title=title, community=com, label=label, kind=k,
+                                             role=role or "yours", read=read or "", stale=bool(stale),
                                              score=0.0, sim=0.0, hits=[]))
             f["score"] = max(f["score"], score[i])
             f["sim"] = round(max(f["sim"], cosine.get(i, 0.0)), 3)
@@ -694,7 +810,7 @@ def serve() -> None:
                     data += part
                 req = json.loads(data or b"{}")
                 res = engine.query(req.get("q", ""), int(req.get("n", 20)), req.get("community"), req.get("kind"),
-                                   req.get("path"), req.get("exclude"), int(req.get("hits", 3)))
+                                   req.get("path"), req.get("exclude"), int(req.get("hits", 3)), req.get("mine"))
             except Exception as e:   # one bad request mustn't stop the server
                 res = dict(error=f"{type(e).__name__}: {e}")
             try:
@@ -718,6 +834,8 @@ def main() -> None:
     q.add_argument("--path")
     q.add_argument("--exclude", action="append")
     q.add_argument("--hits", type=int, default=3)
+    q.add_argument("--mine", action="store_const", const=True, default=None)
+    q.add_argument("--material", action="store_const", const=False, dest="mine")
     args = ap.parse_args()
     if args.cmd == "index":
         index(args.quiet)
@@ -725,7 +843,7 @@ def main() -> None:
         serve()
     else:
         print(json.dumps(Engine().query(" ".join(args.words), args.n, args.community, args.kind, args.path,
-                                        args.exclude, args.hits), ensure_ascii=False))
+                                        args.exclude, args.hits, args.mine), ensure_ascii=False))
 
 
 if __name__ == "__main__":

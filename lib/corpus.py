@@ -13,8 +13,21 @@ repo decides for itself through its .gitignore (`git ls-files -co
 projects that git keeps are in. Reading PDFs count even when git ignores them:
 they are the sources. Other PDFs are rendered outputs and never count.
 
+Copies are left out: what Quarto renders next to its sources (keep-tex), old
+and latexdiff folders, a download saved twice ("x (1).pdf"), an exercise beside
+its solutions, and of course material with the same name (last year's slides
+and this year's) the newest.
+
+Each file has a role: ``yours`` (your notes, chapters, projects, ~/notes),
+``material`` (what you read: sources/, books/, papers/ ...) or ``transcript``
+(lectures/). The notes you read are PDFs: a chapter or report is edited as
+.qmd or .tex and read in the PDF made from it (``read``: the book's PDF, or the
+PDF beside it), so search opens that PDF at the page and Neovim the source.
+
 digest(path) gives the text the tagger reads: title, headings, the start of the
-prose (or a code file's docstring, comments and names). Cached by mtime.
+prose (or a code file's docstring, comments and names). Cached by mtime. Titles
+shared by several files ("References", "README", "lecture9") get their
+community's name, and their folder when that is not enough.
 """
 from __future__ import annotations
 
@@ -22,6 +35,7 @@ import json
 import os
 import re
 import subprocess
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,13 +43,22 @@ HOME = Path.home()
 DOCS = {".norg", ".qmd", ".rmd", ".md", ".tex", ".ipynb"}
 CODE = {".py", ".r", ".jl", ".rs", ".go", ".c", ".cc", ".cpp", ".h", ".hpp", ".lua", ".sh",
         ".f90", ".m", ".js", ".ts", ".qml", ".sql"}
-READING_DIRS = {"sources", "books", "papers", "readings", "reading", "literature", "references"}
+READING_DIRS = {"sources", "source", "books", "papers", "readings", "reading", "literature", "references"}
+TRANSCRIPT_DIRS = {"lectures", "lecture", "transcripts"}
 SKIP_DIRS = {".git", ".venv", "venv", "env", "node_modules", "__pycache__", "_freeze", ".quarto", "_site",
              "_book", "build", "dist", "target", ".tinytex", "runs", "site", "docs", "_extensions",
              ".ipynb_checkpoints", ".pytest_cache", ".mypy_cache", "vendor", "renv"}
 SKIP_PARTS = re.compile(r"(^|/)(figures?[^/]*|grafiche|immagini|tabelle|images?|img|plots?|[^/]*_files|_freeze|"
                         r"\.quarto|_extensions|\.tinytex|site_libs|node_modules|\.venv|venv|__pycache__|runs|"
-                        r"_site|_book|docs|old_[^/]*|backups?|tests?/(work|fixtures))(/|$)", re.I)
+                        r"_site|_book|docs|old_[^/]*|old|archived?|deprecated|baseline|(new_)?diff|backups?|"
+                        r"before-review|[^/]*[-_]colou?red|tests?/(work|fixtures))(/|$)", re.I)
+# diff/: latexdiff's output; old/, baseline/: earlier versions; before-review/: the chapters as they were
+# before a lecture review (lecture-review keeps them); notes-colored/: a coloured copy of a book
+DOWNLOADED_AGAIN = re.compile(r"^(?P<stem>.+?) ?\((?P<n>\d+)\)$")       # "notes (1).pdf" beside "notes.pdf"
+SOLUTIONS = re.compile(r"(?i)^(?P<stem>.+?)[_ -](solutions?|solved)$")     # "Lecture1_solutions" beside "Lecture1"
+GENERIC_TITLE = re.compile(r"(?i)^(readme|index|references|bibliography|about these notes|"
+                           r"(lecture|lezione|chapter|lab)\s*_?\d+)$")       # get the community's name
+SAYS_NOTHING = re.compile(r"(?i)^(topic|contents|outline|overview|agenda|notes|slides|main|exercises)$")  # the file's name
 # A document and the file made from it (same folder, same name) count once: the one it is made from.
 # .qmd/.Rmd render to .tex, .pdf or .ipynb; .tex to .pdf; a notebook exports .pdf or .md; a PDF is
 # converted to .md (slides, books). Code is never part of a pair (a .py next to a notebook differs).
@@ -237,7 +260,171 @@ def files_of(c: Community) -> list[Path]:
             if f.lower().endswith(".pdf"):
                 p = Path(d) / f
                 pdfs.setdefault((f, p.stat().st_size), p)
-    return one_of_pairs(out + sorted(pdfs.values()))
+    skip = [f for f in excluded() if f != c.root and f.is_relative_to(c.root.resolve())]  # folders inside it
+    found = out + sorted(pdfs.values())
+    if skip:
+        found = [p for p in found if not is_excluded(p, skip)]
+    return one_of_pairs(without_copies(found))
+
+
+def role_of(p: Path) -> str:
+    """Say whose words a file holds.
+
+    Parameters
+    ----------
+    p : Path
+        The file.
+
+    Returns
+    -------
+    str
+        ``yours`` (~/notes, your chapters, projects and code), ``material``
+        (in a reading folder: sources/, books/, papers/ ...) or
+        ``transcript`` (lectures/, a lecture's transcript).
+    """
+    notes = Path(os.environ.get("NOTES_DIR") or HOME / "notes")
+    if p.is_relative_to(notes):
+        return "yours"
+    parts = {x.lower() for x in p.parts[:-1]}
+    if parts & TRANSCRIPT_DIRS or "transcript" in p.name.lower():   # before sources/: sources/transcripts
+        return "transcript"
+    if parts & READING_DIRS:
+        return "material"
+    return "yours"
+
+
+def without_copies(paths: list[Path]) -> list[Path]:
+    """Leave out the copies of a community's files.
+
+    What Quarto renders beside its sources (a .tex next to ``_quarto.yml``,
+    from ``keep-tex``), a download saved twice (``x (1).pdf`` beside
+    ``x.pdf``), an exercise beside its solutions (the solutions stay), a
+    bibliography page with nothing but the references, and of course material
+    with the same name (last year's ``Lecture9.pdf`` and this year's) all but
+    the newest, a PDF before its Markdown conversion.
+
+    Parameters
+    ----------
+    paths : list of Path
+        Files of one community.
+
+    Returns
+    -------
+    list of Path
+        The same files, in order, without the copies.
+    """
+    have = set(paths)
+    drop = set()
+    for p in paths:
+        ext = p.suffix.lower()
+        if ext == ".tex" and (p.parent / "_quarto.yml").exists():
+            drop.add(p)
+        elif (m := DOWNLOADED_AGAIN.match(p.stem)) and p.with_name(m["stem"] + p.suffix) in have:
+            drop.add(p)
+        elif (m := SOLUTIONS.match(p.stem)) and (q := p.with_name(m["stem"] + p.suffix)) in have:
+            drop.add(q)
+        elif ext in (".qmd", ".md") and p.stat().st_size < 400 and "{#refs}" in _read(p, 400):
+            drop.add(p)
+    versions: dict[str, list[Path]] = {}
+    for p in paths:
+        if p not in drop and role_of(p) == "material" and p.suffix.lower() in PAIR_RANK:
+            versions.setdefault(re.sub(r"[\W_]+", "", p.stem.lower()), []).append(p)
+    for same in versions.values():
+        if len(same) > 1:
+            keep = min(same, key=lambda p: (PAIR_RANK[p.suffix.lower()], -p.stat().st_mtime))
+            drop.update(x for x in same if x != keep)
+    return [p for p in paths if p not in drop]
+
+
+_PROJECTS: dict[Path, tuple[str, set[Path], Path]] = {}
+
+
+def _quarto(d: Path) -> tuple[str, set[Path], Path]:
+    """Read a Quarto project: its type, the files it names, where it renders.
+
+    Parameters
+    ----------
+    d : Path
+        A folder with ``_quarto.yml``.
+
+    Returns
+    -------
+    tuple
+        ``(type, files named in it, output folder)``; a book's chapters are
+        the files named.
+    """
+    if d not in _PROJECTS:
+        text = _read(d / "_quarto.yml", 20_000)
+        kind = (re.search(r"(?m)^\s*type:\s*(\w+)", text) or [None, "default"])[1]
+        named = {(d / m).resolve() for m in re.findall(r"([\w./-]+\.(?:qmd|rmd|md|ipynb))\b", text, re.I)}
+        out = re.search(r"(?m)^\s*output-dir:\s*['\"]?([^'\"\n#]+)", text)
+        _PROJECTS[d] = (kind, named, (d / (out[1].strip() if out else ("_book" if kind == "book" else "."))).resolve())
+    return _PROJECTS[d]
+
+
+def rendered(p: Path, root: Path) -> Path | None:
+    """Find the PDF you read a source in.
+
+    A chapter is read in its book's PDF; a report or a .tex in the PDF beside
+    it, or in its Quarto project's output folder.
+
+    Parameters
+    ----------
+    p : Path
+        A .qmd, .Rmd, .md or .tex file.
+    root : Path
+        Its community's folder (the search for a Quarto project stops there).
+
+    Returns
+    -------
+    Path or None
+        The PDF, None when it has not been rendered.
+    """
+    if p.suffix.lower() not in (".qmd", ".rmd", ".md", ".tex"):
+        return None
+    if (pdf := p.with_suffix(".pdf")).exists():
+        return pdf
+    me = p.resolve()
+    for d in [p.parent, *p.parent.parents]:
+        if (d / "_quarto.yml").exists():
+            kind, named, out = _quarto(d)
+            if kind == "book" and me in named:
+                pdfs = sorted(out.glob("*.pdf"), key=lambda x: x.stat().st_mtime) if out.is_dir() else []
+                return pdfs[-1] if pdfs else None      # an old render under an earlier title may linger
+            if kind != "book" and (pdf := out / (p.stem + ".pdf")).exists():
+                return pdf
+        if d == root or d == HOME:
+            break
+    return None
+
+
+def disambiguate(rows: list[dict]) -> None:
+    """Make titles say what they are: give shared and generic ones their community and folder.
+
+    ``References`` (twelve books have one) becomes ``ASPA · References``;
+    if two files of one community still share it, the folder is added
+    (``ML · code/README``). A template's placeholder ("Task title...")
+    and a heading that says nothing ("Topic", "Contents") give way to the
+    file's name.
+
+    Parameters
+    ----------
+    rows : list of dict
+        Corpus rows; their ``title`` is changed in place.
+    """
+    for r in rows:
+        r.setdefault("own_title", r["title"])          # as the file has it: the PDF's outline names it so
+        if re.match(r"(?i)^(task|section|chapter) title\W*$", r["title"]) or SAYS_NOTHING.match(r["title"]):
+            r["title"] = Path(r["path"]).stem.replace("_", " ")
+    n = Counter(r["title"].lower() for r in rows)
+    for r in rows:
+        if n[r["title"].lower()] > 1 or GENERIC_TITLE.match(r["title"]):
+            r["title"] = f"{r['community_label']} · {r['title']}"
+    n = Counter(r["title"].lower() for r in rows)
+    for r in rows:
+        if n[r["title"].lower()] > 1 and " · " in r["title"]:
+            label, rest = r["title"].split(" · ", 1)
+            r["title"] = f"{label} · {Path(r['path']).parent.name}/{rest}"
 
 
 def one_of_pairs(paths: list[Path]) -> list[Path]:
@@ -402,7 +589,9 @@ def load(refresh: bool = True) -> list[dict]:
     list of dict
         One dict per file: ``path``, ``community``, ``community_label``,
         ``community_root``, ``community_kind``, ``sem``, ``kind``,
-        ``title``, ``heads``, ``body`` and ``mtime``.
+        ``title``, ``heads``, ``body``, ``mtime``, ``role`` (yours,
+        material, transcript), ``read`` (the PDF it is read in, else
+        empty) and ``stale`` (edited since that PDF was made).
     """
     cache = {}
     if CACHE.exists():
@@ -422,8 +611,11 @@ def load(refresh: bool = True) -> list[dict]:
             if not hit or hit.get("mtime") != mt or hit.get("v") != DIGEST_VERSION:
                 hit = dict(digest(p), mtime=mt, v=DIGEST_VERSION)
                 cache[key] = hit
+            pdf = rendered(p, c.root)
             rows.append(dict(path=key, community=c.slug, community_label=c.label, community_root=str(c.root),
-                             community_kind=c.kind, sem=c.sem, kind=kind_of(p), **hit))
+                             community_kind=c.kind, sem=c.sem, kind=kind_of(p), **hit, role=role_of(p),
+                             read=str(pdf) if pdf else "",
+                             stale=bool(pdf and mt > pdf.stat().st_mtime + 60)))   # edited since rendered
     # your own notes in ~/notes/<community>/ belong to that community too
     notes = Path(os.environ.get("NOTES_DIR") or HOME / "notes")
     roots = {c.slug: c for c in community_roots()}
@@ -443,7 +635,9 @@ def load(refresh: bool = True) -> list[dict]:
                 hit = dict(digest(p), mtime=mt, v=DIGEST_VERSION)
                 cache[str(p)] = hit
             rows.append(dict(path=str(p), community=c.slug, community_label=c.label, community_root=str(d),
-                             community_kind=c.kind, sem=c.sem, kind="note", **hit))
+                             community_kind=c.kind, sem=c.sem, kind="note", **hit, role="yours", read="",
+                             stale=False))
+    disambiguate(rows)
     if refresh:
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         live = {r["path"] for r in rows}
