@@ -995,7 +995,11 @@ def write_question(slug: str, text: str, page: int = 0, highlight: str = "") -> 
              created=dt.datetime.now().strftime("%Y-%m-%dT%H:%M"), body=dict(text=text, ink="", how="typed"),
              answer=None, answered="", status="open", highlight=highlight if h else "", origin="laptop")
     d = laptop_file()
-    d["sources"].setdefault(slug, {"questions": [], "answers": []})["questions"].append(q)
+    part = d["sources"].setdefault(slug, {"questions": [], "answers": []})
+    taken = {x.get("id") for x in part["questions"]} | {x.get("id") for x in data.get("items", [])}
+    while q["id"] in taken:   # ids are per second: several questions asked at once must not share one
+        q["id"] = new_id()
+    part["questions"].append(q)
     _save_laptop(d)
     return q["id"]
 
