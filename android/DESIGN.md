@@ -19,7 +19,8 @@ shows in colour or grey is set in mono or italic here; the only grey is a highli
   **`_boox/`** (review log, state; the shelf list is the laptop's) and **`inbox/phone/`**
   (fleeting notes), and nothing else.
 - **Handwriting lives on the Boox** (decided 2026-12-07). Ink, pen pages and passage
-  pictures stay in `_ink/<project>/<slug>/` on the Boox; the notes folder ignores them, so
+  pictures (since 2026-12-10 only where words can't stand in, see 5.4) stay in
+  `_ink/<project>/<slug>/` on the Boox; the notes folder ignores them, so
   they are never in `~/notes`. Their one other copy is a backup: `_ink` is a Syncthing
   folder of its own, sent one way (send-only on the Boox, receive-only on the laptop) to
   `~/.local/share/boox-ink`, outside `~/notes`, not searched and not in git. The laptop's
@@ -222,7 +223,8 @@ PDF's contents list or a "Chapter N" heading.
 ### 5.4 Marks and notes on the page
 
 **By itself:** every mark and note is stored with its source, page and position; a
-note made from a mark also keeps the passage (its text, or a picture of it on a scan).
+note made from a mark also keeps the passage: its words, or a picture of it where there
+are none, and for an equation (see *Pictures that text replaces*).
 Notes gather on the source's **sheet** in page order. Nothing asks where to file it.
 **You:** write the note, in your words: a mark alone stays a mark. Notes are pen by
 default (text if you prefer). **Limits:** pen notes stay images (see *Reading
@@ -309,14 +311,62 @@ and 6 `batchRecognize`, strokes as a protobuf in a memory file, JSON back), so a
 update can break it; then questions are typed. The language is fixed to `en_US`, the
 keyboard's default.
 
-**Notes, answers and Before/After pages stay handwriting, on the Boox.** Notes are long,
-and the recognizer above reads lines of text, not maths or drawings; laptop OCR was tried
-on the Boox's pen pages (OCRia-nano-1 and Tesseract misread neat handwriting, "why only
-four?" became "why onlg Lour!", at 66-83 % confidence) and is no longer an option, since
-handwriting never reaches the laptop (decided 2026-12-07). The sheet the laptop gets says
-*(handwritten, on the Boox)* in their place, with the page and the passage. Reading them
-later (a layout detector sorting text, equations and handwriting, each to its own
-recognizer, your plan) would have to run on the Boox.
+**Notes, answers and Before/After pages are written as handwriting.** Notes are long,
+and the recognizer above reads lines of text, not maths or drawings. OCRia-nano-1 and
+Tesseract misread neat handwriting ("why only four?" became "why onlg Lour!", at 66-83 %
+confidence). Since 2026-12-08 the laptop reads them from the ink backup instead
+(`notes-ocr`, `lib/inkread.py`: lines cut from the pen page, TrOCR for writing, TexTeller
+for a line of maths) into `<slug>.ink.norg` and `<slug>.ink.json`; the sheet the Boox
+writes says *(handwritten, on the Boox)* in their place. Once a reading is right it can
+replace the handwriting (*Keep as text*, below). What is still missing is the layout of a
+pen page: a note that mixes sentences, a displayed equation and a sketch is read line by
+line, so the equation's lines may come out as text and a sketch as nonsense. A layout
+detector sorting a pen page's regions, each to its own reader, is the next step for notes.
+
+**Pages without end (built 2026-12-10).** The pen page for a note, an answer, a question
+and a fleeting note, and Review's scratch page, has no end. The page stays put while you
+write; a finger dragged up or down moves it (fingers never draw, so there is no clash
+with the pen), as far as three quarters of a screen below the lowest writing, so there is
+always empty page under it to go on. The page keys move it by three quarters of the
+screen. Once the page has moved, a thin bar on the right edge says where you are. Behind
+this, the view never moves or changes size: the strokes are kept in page coordinates and
+drawn shifted, so Onyx's fast pen keeps its region; it is paused while a finger moves the
+page and refreshed once when it lets go. Saved, the page is one picture as tall as the
+writing (RGB without alpha, half the memory). Where it is shown: the sheet cuts a long
+picture into strips at the emptiest rows between lines and sets them without gaps, so it
+reads at full width and goes on over the page break; the highlight card shows its top at
+full width with "continues: the whole page is on the sheet"; Review's saved answer and
+your answer from memory show whole. Tested on the Boox with pen strokes written to the
+digitizer (`/dev/input/event1`) through the fast pen: 17 lines over three screens, saved
+as a 1262 × 4230 picture, four pages of the sheet. *Limits:* no fling, the page follows the
+finger and stops; nothing reflows, so a page is as wide as the screen it was written on.
+
+**Pictures that text replaces (built 2026-12-10).** A picture is kept only where text
+can't stand in for it.
+
+- *Passages.* A note or question made on a passage used to keep a picture of it (the crop
+  of the page, band and marks included), shown above the pen page, on the answer page and
+  in review instead of its words. Now the picture is made only for an equation (shown as
+  itself, as on the highlight card) or a mark with no words under it; otherwise the
+  words are shown, from the text layer or the laptop's OCR of a scan.
+- *Questions.* A question is text only since 2026-12-07; older ones kept their ink beside
+  the text, and now lose it.
+- Once, on the first start of this version, the app took these pictures away
+  (`Study.tidy`: six passage pictures on the two scanned PMLS PDFs, one question's ink);
+  the deleted files stay in the laptop's backup trash
+  (`~/.local/share/boox-ink/.stversions`, kept for good).
+- *Keep as text.* `<slug>.ink.json`, the laptop's readings, now syncs to the Boox (the ink
+  sheet `<slug>.ink.norg` stays on the laptop). On the sheet, under a note, an answer, a
+  question or a Before part that is handwriting only, *Read on the laptop* shows what was
+  read and a *Keep as text* row opens your handwriting above the reading, to correct; *Keep
+  text* puts the text in its place (`"how": "recognized"`, so it shows in italic like the
+  recognizer's) and deletes the picture on the Boox (the backup's trash keeps it). A
+  reading is found by the picture it was read from and counts only while that picture is
+  no newer than the reading (an answer written again keeps its file name). The laptop then
+  reads only the Before pictures the data points to, so an older picture of a part doesn't
+  come back in the ink sheet. *Limits:* only what `notes-ocr` has read (writing and lines
+  of maths, not marks or sketches), and it is your check that makes it right: nothing is
+  replaced without Keep text.
 
 ### 5.5 Questions: ask, answer, check
 
@@ -446,7 +496,8 @@ take no extra space until one side changes.
 ~/notes/<project>/boox/<slug>.json          Boox: the source's data (highlights, notes, questions, pages)
 ~/notes/<project>/boox/<slug>.norg          Boox: its sheet, text only (notes, questions, answers, by page)
 ~/notes/<project>/boox/<slug>.layout.json   laptop (notes-ocr): regions, text, OCR lines of scans, equations as LaTeX
-Boox: notes/_ink/<project>/<slug>/…         Boox: pen strokes per page, pen notes, passage pictures
+~/notes/<project>/boox/<slug>.ink.json      laptop (notes-ocr): what it read of the ink backup; the Boox offers it as text
+Boox: notes/_ink/<project>/<slug>/…         Boox: pen strokes per page, pen notes, pictures of equations and wordless marks
                                             (backed up one way to the laptop's ~/.local/share/boox-ink)
 ~/notes/_boox/review.tsv                    Boox: one line per review (question, date, grade)
 ~/notes/_boox/state.json                    Boox: the source you read last
@@ -456,7 +507,8 @@ Boox: notes/_ink/<project>/<slug>/…         Boox: pen strokes per page, pen no
 
 **What syncs.** The laptop's Syncthing ignore list (`~/notes/.stignore`, written by
 `notes-phone`) shares only `*/boox`, `_boox` and `inbox/phone`, and leaves out
-`*/boox/ink`, `_boox/ink` and `inbox/phone/*.png`; everything else, `_ink` included, is
+`*/boox/ink`, `*/boox/*.ink.norg` (the laptop's ink sheet), `_boox/ink` and
+`inbox/phone/*.png`; everything else, `_ink` included, is
 ignored by its last line (`*`). So the Boox receives only its shelf, and the notes folder
 never takes in handwriting. The handwriting's own folder, `_ink`, goes one way to the
 laptop's backup (`boox-ink`), and only there. When the app started with this layout it

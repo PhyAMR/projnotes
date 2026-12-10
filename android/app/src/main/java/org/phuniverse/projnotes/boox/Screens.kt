@@ -9,14 +9,52 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Load an image from the notes folder, scaled down to at most [maxW] pixels wide. */
+/**
+ * Load an image from the notes folder, scaled down to at most [maxW] pixels wide. Decoded
+ * without alpha (the pictures are ink or the page, on white): half the memory, which counts
+ * for a pen page many screens long.
+ */
 fun loadBitmap(tree: Tree, path: String, maxW: Int): Bitmap? {
     val bytes = tree.readBytes(path) ?: return null
     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
     var sample = 1
     while (o.outWidth / (sample * 2) >= maxW) sample *= 2
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.RGB_565
+    })
+}
+
+/**
+ * A picture cut into strips at most [maxH] pixels tall. Each cut is made at the emptiest
+ * row in the strip's lowest third, so a line of handwriting is rarely cut through. A
+ * picture no taller than [maxH] comes back whole.
+ */
+fun strips(bmp: Bitmap, maxH: Int): List<Bitmap> {
+    if (bmp.height <= maxH || maxH < 9) return listOf(bmp)
+    val out = ArrayList<Bitmap>()
+    val row = IntArray(bmp.width)
+    var y = 0
+    while (y < bmp.height) {
+        var end = minOf(y + maxH, bmp.height)
+        if (end < bmp.height) end = emptiest(bmp, end - maxH / 3, end, row)
+        out.add(Bitmap.createBitmap(bmp, 0, y, bmp.width, end - y))
+        y = end
+    }
+    return out
+}
+
+/** The row in [from, to) with the fewest dark pixels; the lowest such row, to keep strips long. */
+private fun emptiest(bmp: Bitmap, from: Int, to: Int, row: IntArray): Int {
+    var best = to
+    var least = Int.MAX_VALUE
+    for (y in to - 1 downTo from) {
+        bmp.getPixels(row, 0, bmp.width, 0, y, bmp.width, 1)
+        val dark = row.count { (it shr 8 and 0xff) < 160 }         // the green channel stands for lightness
+        if (dark < least) { least = dark; best = y; if (dark == 0) break }
+    }
+    return best
 }
 
 fun plural(n: Int, word: String) = "$n $word" + if (n == 1) "" else "s"

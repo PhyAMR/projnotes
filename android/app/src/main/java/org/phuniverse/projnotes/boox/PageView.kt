@@ -60,7 +60,7 @@ class PageView(ctx: Context, val base: Float) : View(ctx) {
         layout?.let { return it }
         if (width == 0 || height == 0) return null
         val l = StaticLayout.Builder.obtain(text, 0, text.length, paint, width - 2 * pad)
-            .setLineSpacing(0f, 1.22f).setIncludePad(true).build()
+            .setLineSpacing(0f, SPACING).setIncludePad(true).build()
         layout = l
         starts.clear()
         starts.add(0)
@@ -126,6 +126,11 @@ class PageView(ctx: Context, val base: Float) : View(ctx) {
             }
         }
         return true
+    }
+
+    companion object {
+        /** Line spacing, as a multiple of the line's height. */
+        const val SPACING = 1.22f
     }
 
     private fun tap(x: Float, y: Float) {

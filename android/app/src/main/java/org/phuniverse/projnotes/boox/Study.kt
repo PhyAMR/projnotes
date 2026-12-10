@@ -63,7 +63,7 @@ class Item(
     val page: Int,                    // 0-based
     val rect: RectF?,
     val passage: String,
-    val passageImg: String,
+    var passageImg: String,          // a picture of the passage: kept only where its words can't stand in (Study.tidy)
     val created: String,
     var body: Content,
     var answer: Content? = null,
@@ -327,6 +327,43 @@ object Study {
         is JSONArray -> JSONArray().also { a -> for (i in 0 until v.length()) a.put(rewrite(v.get(i), from, to)) }
         is String -> if (v.startsWith(from)) to + v.removePrefix(from) else v
         else -> v
+    }
+
+    /**
+     * Pictures that text has replaced (2026-12-10), once. A passage's picture goes when the
+     * passage has its words (the text layer, or the laptop's OCR on a scan) and isn't an
+     * equation, which shows as itself; the ink of a question goes when the question has
+     * its text (questions are text only since 2026-12-07; older ones kept both). The
+     * deleted pictures stay in the laptop's backup trash (`~/.local/share/boox-ink/.stversions`).
+     * Returns how many went.
+     */
+    fun tidy(tree: Tree): Int {
+        var n = 0
+        for (old in all(tree)) {
+            if (old.items.none { tidy(it, old).isNotEmpty() }) continue
+            val s = load(tree, old.entry)            // read again just before writing: answers given meanwhile stay
+            val gone = s.items.flatMap { tidy(it, s, apply = true) }
+            if (gone.isEmpty()) continue
+            save(tree, s)
+            gone.forEach { p -> runCatching { tree.delete(p) } }
+            n += gone.size
+        }
+        return n
+    }
+
+    /** The pictures of [it] that its text stands for; with [apply], taken off the item. */
+    private fun tidy(it: Item, s: Source, apply: Boolean = false): List<String> {
+        val gone = ArrayList<String>()
+        if (it.passageImg.isNotBlank() && it.passage.isNotBlank() &&
+            s.highlights.none { h -> h.id == it.highlight && h.isEquation }) {
+            gone.add(it.passageImg)
+            if (apply) it.passageImg = ""
+        }
+        if (it.isQuestion && it.body.text.isNotBlank() && it.body.ink.isNotBlank()) {
+            gone.add(it.body.ink)
+            if (apply) it.body = it.body.copy(ink = "")
+        }
+        return gone
     }
 
     /** Delete a note or question, and the pictures that were only its own. */

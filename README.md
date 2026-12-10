@@ -96,6 +96,7 @@ lets through only what the Boox needs, and keeps its handwriting off the laptop:
 | `<project>/boox/<slug>.pdf` (the shelf copies) | laptop | yes | yes (not in git) |
 | `<project>/boox/<slug>.layout.json` (each PDF's text and equations, `notes-ocr`) | laptop | yes | yes (not in git) |
 | `<project>/boox/<slug>.ink.norg` (your handwriting, read by `notes-ocr`) | laptop | no | yes |
+| `<project>/boox/<slug>.ink.json` (the same readings, for programs: folio, and the Boox's *Keep as text*) | laptop | yes | yes |
 | `<project>/boox/<slug>.norg`, `.json` (what you wrote, as text) | Boox | yes | yes |
 | `_ink/` (pen strokes, pen pages) | Boox | yes | only as the backup below |
 | `_boox/shelf.tsv` (the shelf list) | laptop | yes | yes |
@@ -450,7 +451,10 @@ reads it when it changes (`notes-ocr ink` does it now) and writes
   circled at the other end. **Underlines** quote the text above them.
 - The ink sheet stays on the laptop (the Boox has the ink), is searched like
   your notes, and is made again when the ink changes: edit the Boox's sheet,
-  not this one. A source takes about a minute (TrOCR is ~10 s a line).
+  not this one. Its readings also go to the Boox as `<slug>.ink.json`: on a
+  source's sheet there, under a note, answer, question or Before part, *Keep as
+  text* shows your writing beside the reading to correct, then puts the text in
+  its place and deletes the picture (the backup's trash keeps it). A source takes about a minute (TrOCR is ~10 s a line).
 
 **Limits.** Maths inside a sentence stays in the text as the text layer or the
 OCR has it, often garbled. Table cells aren't read: a table is a region with

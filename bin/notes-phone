@@ -54,10 +54,12 @@ STIGNORE = """// Syncthing ignore list for ~/notes (laptop side; written by note
 // The Boox gets its shelf (the PDFs in <project>/boox/) and writes its notes next
 // to them, _boox/ (review log, state) and inbox/phone (captures). Everything else
 // stays on the laptop. Its handwriting stays on the Boox: ink folders and pen
-// pages are never taken in. What the laptop reads from that ink (<slug>.ink.norg, .ink.json)
-// stays on the laptop too. First match wins; each pattern covers what is below it.
+// pages are never taken in. What the laptop reads from that ink goes back only as
+// <slug>.ink.json, which the Boox offers to keep as text in place of the ink; the ink
+// sheet (<slug>.ink.norg) stays on the laptop. First match wins; each pattern covers
+// what is below it.
 /*/boox/ink
-/*/boox/*.ink.*
+/*/boox/*.ink.norg
 /_boox/ink
 /inbox/phone/*.png
 !/*/boox

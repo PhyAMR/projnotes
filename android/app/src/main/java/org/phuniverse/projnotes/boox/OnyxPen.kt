@@ -154,6 +154,18 @@ class OnyxPen private constructor(private val onyx: Boolean) {
     }
 
     /**
+     * A finger moving a page without end ([InkView.scrollable]): while it moves the fast mode
+     * is off, so the panel shows the page moving; when it lets go the fast mode comes back
+     * and one full refresh clears what the moving left.
+     */
+    fun scrolling(v: View, moving: Boolean) {
+        val h = helper
+        if (moving) { runCatching { h?.setRawDrawingEnabled(false) }; return }
+        target?.postDelayed({ if (helper === h) runCatching { h?.setRawDrawingEnabled(true) } }, 350)
+        fullRefresh(v, 200)
+    }
+
+    /**
      * After a stroke the panel stays in the pen's fast black-and-white mode, which leaves
      * ghosts and blocks system gestures; cycling the fast render hands the panel back.
      */

@@ -1013,10 +1013,12 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
                 }.getOrDefault("").replace(Regex("\\s+"), " ").trim()
             }
         }
-        // a picture of the passage, with its band and marks
+        // A picture of the passage, with its band and marks, only where its words can't stand
+        // in for it: an equation (shown as itself, see the highlight card) or a mark with no
+        // text under it. Words, from the text layer or the laptop's OCR, are shown as text.
         var picture: Bitmap? = null
         var imgPath = ""
-        viewRect?.let { r ->
+        if (text.isBlank() || h?.isEquation == true) viewRect?.let { r ->
             r.intersect(0f, 0f, iv.width.toFloat(), iv.height.toFloat())
             val ri = android.graphics.Rect(r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt())
             if (ri.width() > 4 && ri.height() > 4) {

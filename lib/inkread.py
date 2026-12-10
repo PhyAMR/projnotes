@@ -784,7 +784,16 @@ def pen_entries(data: dict, ink: Path, readers: Readers) -> tuple[list[dict], li
                                 kind=label, box=rect, read=read, item=it.get("id", ""), part=part, picture=str(f)))
     before = []
     latest: dict[str, Path] = {}
+    # Only the pictures the data still points at: a part kept as text on the Boox has none, and
+    # writing the page again leaves the older pictures in the backup. Without data, the newest.
+    parts = (data.get("before") or {}).get("parts") or {}
+    named = {Path((c or {}).get("ink") or "").name for c in parts.values() if isinstance(c, dict)}
+    named |= {Path((it.get("body") or {}).get("ink") or "").name for it in data.get("items", [])
+              if it.get("origin") == "before"}
+    named.discard("")
     for f in sorted(ink.glob("before-*.png")):          # before-<part>-<time>.png: the newest of each part counts
+        if parts and f.name not in named:
+            continue
         latest[f.stem.split("-")[1]] = f
     names = {"kind": "What kind of text", "gist": "What it is about", "order": "How it is ordered",
              "q1": "Question 1", "q2": "Question 2", "q3": "Question 3"}

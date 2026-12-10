@@ -218,14 +218,34 @@ class Doc(val base: Float, val width: Int, private val res: Resources) {
             return
         }
         val w = minOf(width, bmp.width * 2)
-        var h = (bmp.height.toFloat() * w / bmp.width).toInt()
-        var ww = w
-        if (h > maxH) { ww = (ww.toFloat() * maxH / h).toInt(); h = maxH }
-        val d = BitmapDrawable(res, bmp).apply { setBounds(0, 0, ww, h) }
-        val s = sb.length
-        sb.append('￼')
-        span(s, ImageSpan(d, ImageSpan.ALIGN_BOTTOM))
-        sb.append('\n')
+        val scale = w.toFloat() / bmp.width
+        // A picture taller than maxH (a long pen page) is cut into strips of half that, each a
+        // line of its own with no spacing between them: it reads at full width, as one
+        // picture, and goes on over the page break instead of shrinking.
+        val parts = if (maxH == Int.MAX_VALUE || bmp.height * scale <= maxH) listOf(bmp)
+            else strips(bmp, (maxH / 2 / scale).toInt())
+        for (part in parts) {
+            val h = (part.height * scale).toInt().coerceAtLeast(1)
+            val d = BitmapDrawable(res, part).apply { setBounds(0, 0, w, h) }
+            val s = sb.length
+            sb.append('￼')
+            span(s, ImageSpan(d, ImageSpan.ALIGN_BOTTOM))
+            if (parts.size > 1) span(s, PictureLine(h))
+            sb.append('\n')
+        }
+    }
+
+    /**
+     * A line holding one strip of a picture: exactly the strip's height. The text's line
+     * spacing ([PageView.SPACING]) is added to every line's height, so the line is made
+     * that much shorter first; otherwise each strip would have a gap under it.
+     */
+    private class PictureLine(private val h: Int) : LineHeightSpan {
+        override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, lineHeight: Int,
+                                  fm: Paint.FontMetricsInt) {
+            val a = (h / PageView.SPACING).toInt()
+            fm.ascent = -a; fm.top = -a; fm.descent = 0; fm.bottom = 0
+        }
     }
 
     /** A tappable row: serif title, mono facts under it, a hairline below; the lines are the target. */

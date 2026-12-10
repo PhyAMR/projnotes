@@ -16,12 +16,43 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** Show what was written: typed text, or the pen page as a picture. */
-fun contentView(a: MainActivity, c: Content, sp: Float = 21f, maxH: Int = Int.MAX_VALUE): View {
+/**
+ * Show what was written: typed text, or the pen page as a picture (see [inkPicture] for
+ * pen pages longer than [maxH]; [more] says where the rest is).
+ */
+fun contentView(a: MainActivity, c: Content, sp: Float = 21f, maxH: Int = Int.MAX_VALUE,
+                more: String = "continues: the whole page is on the sheet"): View {
     val col = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
     if (c.text.isNotBlank()) col.addView(Ui.text(a, c.text.trim(), sp))
-    if (c.ink.isNotBlank()) col.addView(picture(a, a.tree?.let { loadBitmap(it, c.ink, a.resources.displayMetrics.widthPixels) }, maxH))
+    if (c.ink.isNotBlank()) col.addView(inkPicture(a, a.tree?.let { loadBitmap(it, c.ink, a.resources.displayMetrics.widthPixels) }, maxH, more))
     return col
+}
+
+/**
+ * A pen page, as wide as the screen allows. A page somewhat taller than [maxH] shrinks to
+ * fit, as before; a long one (a page without end) is cut to its top part at full width,
+ * with a line saying it [more], since shrinking it would make the writing unreadable.
+ * Without a limit it shows whole, in strips (one bitmap many screens tall is too big to
+ * draw at once).
+ */
+fun inkPicture(a: MainActivity, bmp: Bitmap?, maxH: Int, more: String = "continues: the whole page is on the sheet"): View {
+    if (bmp == null) return picture(a, null, maxH)
+    val shown = (a.resources.displayMetrics.widthPixels - Ui.dp(a, 40f)).coerceAtLeast(1)
+    val perPx = bmp.width.toFloat() / shown                 // picture pixels per pixel on screen
+    val tall = bmp.height / perPx
+    if (maxH == Int.MAX_VALUE) {
+        if (bmp.height <= 2000) return picture(a, bmp, maxH)
+        return LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            strips(bmp, 2000).forEach { addView(picture(a, it, Int.MAX_VALUE)) }
+        }
+    }
+    if (tall <= maxH * 1.6f) return picture(a, bmp, maxH)
+    return LinearLayout(a).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(picture(a, strips(bmp, (maxH * perPx).toInt()).first(), Int.MAX_VALUE))
+        addView(Ui.meta(a, "… $more", 12.5f).apply { setPadding(0, Ui.dp(a, 4f), 0, 0) })
+    }
 }
 
 fun picture(a: MainActivity, bmp: Bitmap?, maxH: Int): ImageView = ImageView(a).apply {
@@ -89,6 +120,8 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
     private var deleteArmed = false
     private var ink: InkView? = null
     private var waited = false
+    /** Where the page without end was moved to, kept when the screen is rebuilt. */
+    private var scrollTop = 0f
 
     /** Set to offer "Delete question" (answering a question): true when it was deleted. */
     var onDelete: (() -> Boolean)? = null
@@ -106,8 +139,12 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
     override fun view(): View {
         val iv = InkView(a, Ui.dp(a, 1.4f).toFloat())
         ink = iv
+        // the page has no end: a finger moves it down to write further (the pen never scrolls)
+        iv.scrollable = true
+        iv.offset = scrollTop
         iv.setStrokes(strokes)
         iv.onStroke = { strokes = ArrayList(iv.strokes) }       // nothing else changes while you write
+        iv.onScroll = { moving -> a.pen.scrolling(iv, moving); if (!moving) scrollTop = iv.offset }
         if (reading && hwr == null) hwr = Hwr(a).also { it.warm() }
         val edit = EditText(a).apply {
             setText(typed)
@@ -173,7 +210,10 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
         context?.picture?.let { bmp -> ctxBox.addView(picture(a, bmp, maxH).apply { setPadding(0, Ui.dp(a, 8f), 0, 0) }) }
         if (context?.picture == null && !context?.text.isNullOrBlank())
             ctxBox.addView(Ui.text(a, "“${context!!.text.take(400)}”", 18f, Type.serifItalic))
-        context?.hint?.let { ctxBox.addView(Ui.meta(a, it, 12.5f).apply { setPadding(0, Ui.dp(a, 8f), 0, 0) }) }
+        context?.hint?.let { h ->
+            val more = if (mode == Mode.NOTE || mode == Mode.ANSWER) " The page has no end: drag a finger up to write further down." else ""
+            ctxBox.addView(Ui.meta(a, h + more, 12.5f).apply { setPadding(0, Ui.dp(a, 8f), 0, 0) })
+        }
         if (ctxBox.childCount > 0) { col.addView(ctxBox); col.addView(Ui.rule(a)) }
         readsView = null
         if (reading && !typing) {
@@ -313,6 +353,17 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
         return true
     }
 
+    /** The page keys move the page without end by three quarters of the view. */
+    override fun key(code: Int): Boolean {
+        val iv = ink ?: return false
+        if (typing) return false
+        a.pen.scrolling(iv, true)
+        iv.scrollBy(if (MainActivity.isNext(code)) 0.75f else -0.75f)
+        scrollTop = iv.offset
+        a.pen.scrolling(iv, false)
+        return true
+    }
+
     /** Space between two buttons in the top bar. */
     private fun gapRight() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         .apply { rightMargin = Ui.dp(a, 6f) }
@@ -355,12 +406,13 @@ class SheetScreen(a: MainActivity, private val entry: ShelfEntry, private val go
         src = Study.load(tree, entry)
         val maxH = a.resources.displayMetrics.heightPixels / 4
         val review = Review(tree)
+        val readings = Readings.load(tree, entry)
         doc.meta("${entry.community} · ${plural(src.highlights.size, "highlight")} · ${plural(src.questions.size, "question")}, " +
             "${src.open.size} open · ${plural(src.notes.size, "note")}")
         if (entry.card.isNotBlank()) doc.meta("Reading card, on the laptop: ${entry.card}")
         reflection(doc, "Before reading", src.before, Reflection.BEFORE, "before",
-            if (src.beforeSkipped) "skipped · tap to write it anyway" else "not written · tap to write", maxH)
-        reflection(doc, "After reading", src.after, Reflection.AFTER, "after", "not written · tap to write", maxH)
+            if (src.beforeSkipped) "skipped · tap to write it anyway" else "not written · tap to write", maxH, readings)
+        reflection(doc, "After reading", src.after, Reflection.AFTER, "after", "not written · tap to write", maxH, readings)
         if (src.after != null) doc.row("Check your outline", "against the text's contents; your questions from before", "check:")
         val qs = src.questions.sortedWith(compareBy({ it.status != "open" }, { it.page }))
         if (qs.isNotEmpty()) doc.heading(2, "Questions")
@@ -374,10 +426,12 @@ class SheetScreen(a: MainActivity, private val entry: ShelfEntry, private val go
                 if (q.origin == "laptop") " · from the laptop" else ""
             doc.row(gist(q.body, "question"), "$where · $state", "item:${q.id}")
             if (q.body.ink.isNotBlank()) doc.image(loadBitmap(tree, q.body.ink, doc.width), "question", maxH)
+            offer(doc, readings, q.body, "keep:${q.id}:body")
             q.answer?.let { ans ->
                 doc.label("Answer")
                 if (ans.text.isNotBlank()) doc.para(Norg.inline(ans.text))
                 if (ans.ink.isNotBlank()) doc.image(loadBitmap(tree, ans.ink, doc.width), "answer", maxH)
+                offer(doc, readings, ans, "keep:${q.id}:answer")
             }
         }
         val hs = src.highlights.sortedWith(compareBy({ it.page }, { it.rects.firstOrNull()?.top ?: 0f }))
@@ -392,27 +446,43 @@ class SheetScreen(a: MainActivity, private val entry: ShelfEntry, private val go
         for (n in notes) {
             doc.row(gist(n.body, "note"), "p. ${n.page + 1}", "item:${n.id}")
             if (n.body.ink.isNotBlank()) doc.image(loadBitmap(tree, n.body.ink, doc.width), "note", maxH)
+            offer(doc, readings, n.body, "keep:${n.id}:body")
         }
         if (qs.isEmpty() && notes.isEmpty() && hs.isEmpty())
             doc.italic("Nothing on this source yet. In the reader, underline a passage with the pen, then tap it.")
     }
 
     private fun reflection(doc: Doc, title: String, r: Reflection?, prompts: Map<String, String>, key: String,
-                           missing: String, maxH: Int) {
+                           missing: String, maxH: Int, readings: Readings) {
         doc.row(title, if (r == null) missing else "written ${r.written} · tap to write again", "$key:")
         if (r == null) return
         for ((k, label) in prompts) r.parts[k]?.takeIf { !it.isEmpty }?.let { c ->
             doc.label(label)
             if (c.text.isNotBlank()) doc.para(Norg.inline(c.text))
             if (c.ink.isNotBlank()) doc.image(loadBitmap(tree, c.ink, doc.width), label, maxH)
+            if (key == "before") offer(doc, readings, c, "keep:before:$k")    // the laptop reads the Before page only
         }
         doc.gap(0.6f)
+    }
+
+    /** What the laptop read of this handwriting, if it has, and the row that keeps it as the text. */
+    private fun offer(doc: Doc, readings: Readings, c: Content, target: String) {
+        val r = readings.of(tree, c) ?: return
+        doc.label("Read on the laptop")
+        doc.para(Norg.inline(r.text.replace("\n", " / ")))
+        doc.row("Keep as text", "check it against your writing; then the handwriting goes" +
+            if (r.unsure.isNotEmpty()) " · the reader was unsure in places" else "", target)
     }
 
     override fun link(target: String) {
         when (target) {
             "before:", "after:" -> { a.push(ReflectScreen(a, entry, target.removeSuffix(":"), src.lastPage)); return }
             "check:" -> { a.push(AfterCheckScreen(a, entry)); return }
+        }
+        if (target.startsWith("keep:")) {
+            val f = target.removePrefix("keep:").split(':')
+            a.push(KeepTextScreen(a, entry, f[0], f.getOrElse(1) { "body" }))
+            return
         }
         if (!target.startsWith("item:")) return super.link(target)
         val it = src.items.firstOrNull { i -> i.id == target.removePrefix("item:") } ?: return
@@ -478,8 +548,10 @@ class ReviewScreen(a: MainActivity) : Screen(a) {
                 setPadding(0, 0, 0, Ui.dp(a, 6f)) })
             col.addView(Ui.rule(a, thick = true))
             val iv = InkView(a, Ui.dp(a, 1.4f).toFloat())
+            iv.scrollable = true
             iv.setStrokes(scratch)
             iv.onStroke = { scratch = ArrayList(iv.strokes) }
+            iv.onScroll = { moving -> a.pen.scrolling(iv, moving) }
             col.addView(iv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             a.pen.attach(iv)
             bottom = Ui.padded(a, Ui.btn(a, "Show my answer", primary = true) {
@@ -494,10 +566,10 @@ class ReviewScreen(a: MainActivity) : Screen(a) {
             val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(0, Ui.dp(a, 8f), 0, 0) }
             attempt?.let { bmp ->
                 body.addView(Ui.label(a, "From memory"))
-                body.addView(picture(a, bmp, maxH))
+                body.addView(inkPicture(a, bmp, Int.MAX_VALUE))
             }
             body.addView(Ui.label(a, "Your saved answer").apply { setPadding(0, Ui.dp(a, 12f), 0, 0) })
-            q.answer?.let { body.addView(contentView(a, it, 21f, maxH)) }
+            q.answer?.let { body.addView(contentView(a, it, 21f)) }     // whole: it is what you check against
             if (q.passage.isNotBlank() || q.passageImg.isNotBlank()) {
                 body.addView(Ui.label(a, "The passage").apply { setPadding(0, Ui.dp(a, 12f), 0, 0) })
                 if (q.passageImg.isNotBlank()) body.addView(contentView(a, Content(ink = q.passageImg), maxH = maxH))
