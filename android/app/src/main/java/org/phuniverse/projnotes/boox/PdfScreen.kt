@@ -940,8 +940,8 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
         setPadding(0, Ui.dp(a, 12f), 0, 0)
         val state = (if (!it.isQuestion) "note · ${it.created.take(10)}" else when (it.status) {
             "open" -> "open · tap to answer"
-            "nothere" -> "not answered by the text"
-            else -> "answered ${it.answered}"
+            "nothere" -> "not answered by the text · tap to change"
+            else -> "answered ${it.answered} · tap to change"
         }) + if (it.origin == "laptop") " · from the laptop" else ""
         addView(Ui.label(a, state))
         addView(contentView(a, it.body, 20f, maxImg).apply { setPadding(0, Ui.dp(a, 4f), 0, 0) })
@@ -951,7 +951,7 @@ class PdfScreen(a: MainActivity, val entry: ShelfEntry, startPage: Int = -1) : S
         }
         addView(View(a).apply { setBackgroundColor(Ui.INK) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply { topMargin = Ui.dp(a, 12f) })
-        if (it.isOpen) {
+        if (it.isQuestion) {
             isClickable = true
             setOnClickListener { _ -> answer(a, entry, it) }
         }

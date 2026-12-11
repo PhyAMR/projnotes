@@ -7,8 +7,9 @@
   notes-boox check                 what doesn't match between the Boox's data and the laptop
   notes-boox --json                all of it as one JSON object (the folio app reads it)
   notes-boox source SLUG           one source, merged in reading order, as JSON (folio's Reading page)
-  notes-boox ask SLUG TEXT [--page N | --highlight ID]
+  notes-boox ask SLUG TEXT [--page N | --highlight ID] [--note]
                                    a question of yours, for the Boox to take into its schedule
+                                   (--note: a note on the page instead, a to-do say; never reviewed)
   notes-boox answer SLUG ID TEXT   your answer to a question, into the source's reading card
   notes-boox note SLUG TEXT --title T [--tags a,b] [--page N] [--quote Q]
                                    a note of your own from the source, in its project
@@ -216,6 +217,7 @@ def main() -> None:
     k.add_argument("text")
     k.add_argument("--page", type=int, default=0)
     k.add_argument("--highlight", default="")
+    k.add_argument("--note", action="store_true")
     a = sub.add_parser("answer")
     a.add_argument("slug")
     a.add_argument("id")
@@ -232,7 +234,7 @@ def main() -> None:
         text = sys.stdin.read() if args.text == "-" else args.text
         try:
             if args.cmd == "ask":
-                out = boox.write_question(args.slug, text, args.page, args.highlight)
+                out = boox.write_question(args.slug, text, args.page, args.highlight, "note" if args.note else "question")
             elif args.cmd == "answer":
                 out = boox.write_answer(args.slug, args.id, text)
             else:

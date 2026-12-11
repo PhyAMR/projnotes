@@ -955,8 +955,11 @@ def new_id() -> str:
     return dt.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + "".join(random.choices("abcdefghjkmnpqrstuvwxyz", k=3))
 
 
-def write_question(slug: str, text: str, page: int = 0, highlight: str = "") -> str:
+def write_question(slug: str, text: str, page: int = 0, highlight: str = "", kind: str = "question") -> str:
     """Ask a question on the laptop, for the Boox to take into its schedule.
+
+    With ``kind`` ``"note"`` it is a note on the page instead (a to-do, say):
+    the Boox shows it with the source's notes, and a note is never reviewed.
 
     Parameters
     ----------
@@ -968,18 +971,22 @@ def write_question(slug: str, text: str, page: int = 0, highlight: str = "") -> 
         The page it is about (1-based); ignored when ``highlight`` is given.
     highlight : str
         The id of the Boox highlight (passage) it is asked on, empty for none.
+    kind : str
+        ``"question"`` or ``"note"``.
 
     Returns
     -------
     str
-        The question's id.
+        The question's (or note's) id.
     """
     src = next((s for s in sources() if s.slug == slug), None)
     if src is None:
         raise ValueError(f"no source {slug!r}")
     text = text.strip()
+    if kind not in ("question", "note"):
+        raise ValueError(f"a laptop item is a question or a note, not {kind!r}")
     if not text:
-        raise ValueError("the question is empty")
+        raise ValueError(f"the {kind} is empty")
     try:
         data = json.loads(src.data.read_text()) if src.data else {}
     except (OSError, ValueError):
@@ -990,10 +997,11 @@ def write_question(slug: str, text: str, page: int = 0, highlight: str = "") -> 
     rects = (h.get("rects") or []) if h else []
     rect = [min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects),
             max(r[3] for r in rects)] if rects else None
-    q = dict(id=new_id(), kind="question", page=int(h.get("page", 0)) if h else max(page, 1) - 1, rect=rect,
+    q = dict(id=new_id(), kind=kind, page=int(h.get("page", 0)) if h else max(page, 1) - 1, rect=rect,
              passage=h.get("text", "") if h else "", passageImg="",
              created=dt.datetime.now().strftime("%Y-%m-%dT%H:%M"), body=dict(text=text, ink="", how="typed"),
-             answer=None, answered="", status="open", highlight=highlight if h else "", origin="laptop")
+             answer=None, answered="", status="open" if kind == "question" else "note", highlight=highlight if h else "",
+             origin="laptop")
     d = laptop_file()
     part = d["sources"].setdefault(slug, {"questions": [], "answers": []})
     taken = {x.get("id") for x in part["questions"]} | {x.get("id") for x in data.get("items", [])}

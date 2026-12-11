@@ -341,6 +341,6 @@ class AfterCheckScreen(a: MainActivity, private val entry: ShelfEntry) : DocScre
 
     override fun link(target: String) {
         val q = src.items.firstOrNull { it.id == target.removePrefix("q:") } ?: return
-        if (q.isOpen) answer(a, entry, q)
+        if (q.isQuestion) answer(a, entry, q)
     }
 }

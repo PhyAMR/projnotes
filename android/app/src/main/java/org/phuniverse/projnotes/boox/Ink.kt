@@ -112,6 +112,14 @@ class InkView(ctx: Context, var penWidth: Float) : View(ctx) {
     var offset = 0f
     /** True when a finger starts moving the page, false when it lets go (the fast pen pauses meanwhile). */
     var onScroll: ((Boolean) -> Unit)? = null
+
+    /**
+     * What was written before, as a picture at the top of the page (an answer saved before its
+     * strokes were kept): drawn under the strokes, moved with the page, and part of [png].
+     * The eraser can't take it apart; it goes whole or stays.
+     */
+    var under: Bitmap? = null
+        set(v) { field = v; redraw() }
     private var dragY = 0f
     private var dragFrom = 0f
     private var dragging = false
@@ -145,7 +153,7 @@ class InkView(ctx: Context, var penWidth: Float) : View(ctx) {
     fun clear() { offset = 0f; setStrokes(emptyList()) }
 
     /** The bottom of the lowest writing on the page. */
-    private fun lowest(): Float = strokes.maxOfOrNull { it.box.bottom } ?: 0f
+    private fun lowest(): Float = maxOf(strokes.maxOfOrNull { it.box.bottom } ?: 0f, under?.height?.toFloat() ?: 0f)
 
     /**
      * How far down the page can be moved: until the lowest writing is a quarter of the way
@@ -184,6 +192,7 @@ class InkView(ctx: Context, var penWidth: Float) : View(ctx) {
         val c = Canvas(b)
         c.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
         c.translate(0f, -offset)
+        under?.let { c.drawBitmap(it, 0f, 0f, null) }
         val bottom = offset + b.height
         for (s in strokes) if (s.box.bottom >= offset && s.box.top <= bottom) Stroke.draw(c, s)
         invalidate()
@@ -283,25 +292,31 @@ class InkView(ctx: Context, var penWidth: Float) : View(ctx) {
         if (strokes.removeAll { it.near(x, y + offset, d) }) { redraw(); onStroke?.invoke(Stroke(FloatArray(0), 0f)) }
     }
 
-    /** The strokes as a PNG: black on white, cropped to the writing with a margin. Null when empty. */
-    fun png(): ByteArray? = pngOf(strokes)
+    /** The page as a PNG: black on white, cropped to the writing with a margin. Null when empty. */
+    fun png(): ByteArray? = pngOf(strokes, under)
 
     /**
      * Some of the strokes as a PNG, cropped to them (the zones of a Before or After page).
      * On a page without end the picture is as tall as the writing; it has no alpha (RGB_565
-     * holds black on white in half the memory of ARGB).
+     * holds black on white in half the memory of ARGB). A [base] picture is kept whole, with
+     * no margin added (it has its own), so saving a page again doesn't grow it.
      */
-    fun pngOf(list: List<Stroke>): ByteArray? {
-        if (list.isEmpty()) return null
-        val r = RectF(list[0].bounds())
-        list.forEach { r.union(it.bounds()) }
-        val m = Ui.dp(context, 16f).toFloat()
-        r.inset(-m, -m)
+    fun pngOf(list: List<Stroke>, base: Bitmap? = null): ByteArray? {
+        if (list.isEmpty() && base == null) return null
+        val r = RectF()
+        if (list.isNotEmpty()) {
+            r.set(list[0].bounds())
+            list.forEach { r.union(it.bounds()) }
+            val m = Ui.dp(context, 16f).toFloat()
+            r.inset(-m, -m)
+        }
+        base?.let { r.union(0f, 0f, it.width.toFloat(), it.height.toFloat()) }
         r.intersect(0f, 0f, width.toFloat(), if (scrollable) Float.MAX_VALUE else height.toFloat())
         val bmp = Bitmap.createBitmap(r.width().toInt().coerceAtLeast(1), r.height().toInt().coerceAtLeast(1), Bitmap.Config.RGB_565)
         val c = Canvas(bmp)
         c.drawColor(Color.WHITE)
         c.translate(-r.left, -r.top)
+        base?.let { c.drawBitmap(it, 0f, 0f, null) }
         list.forEach { Stroke.draw(c, it) }
         val out = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.PNG, 100, out)

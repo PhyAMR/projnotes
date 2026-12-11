@@ -8,7 +8,8 @@ import org.json.JSONObject
  * `_boox/laptop.json`. The laptop writes that file (atomically); the app only reads it
  * (Tree refuses to write it).
  *
- * A laptop question joins its source's questions (origin "laptop"); a laptop answer answers
+ * A laptop question joins its source's questions (origin "laptop"), and a laptop note (kind
+ * "note": a to-do for a project, say) its notes, never reviewed; a laptop answer answers
  * a question, the Boox's own or a laptop one, and its reviews then start from the answer's
  * date (Review.plan starts from `answered` when there are no attempts). Each is taken in
  * once: the source's data keeps what was taken (`laptopTaken`: "q:<id>" per question,
@@ -25,7 +26,7 @@ import org.json.JSONObject
  *     {"version": 1, "written": "…", "sources": {"<slug>": {
  *        "highlights": [ <shaped like Highlight.json(), origin "laptop">, plus
  *                        "questions": ["<question id>", …] ],
- *        "questions": [ <shaped like Item.json(), origin "laptop"> ],
+ *        "questions": [ <shaped like Item.json(), origin "laptop", kind "question" or "note"> ],
  *        "answers": [ {"id": "<question id>", "text": "…", "date": "2026-12-08"} ] }}}
  */
 object Laptop {
@@ -68,8 +69,10 @@ object Laptop {
                 val q = runCatching { Item.of(o) }.onFailure { Log.w(TAG, "question $id", it) }.getOrNull() ?: continue
                 // its passage's highlight may have gone on the Boox: then it is a question of its page and passage
                 val hl = q.highlight.takeIf { h -> h.isNotBlank() && s.highlights.any { it.id == h } } ?: ""
-                s.items.add(Item(q.id, "question", q.page, q.rect, q.passage, q.passageImg, q.created, q.body,
-                    q.answer, q.answered, q.status.ifBlank { "open" }, hl, "laptop"))
+                val note = q.kind == "note"
+                s.items.add(Item(q.id, if (note) "note" else "question", q.page, q.rect, q.passage, q.passageImg,
+                    q.created, q.body, if (note) null else q.answer, if (note) "" else q.answered,
+                    if (note) "note" else q.status.ifBlank { "open" }, hl, "laptop"))
             }
             s.laptopTaken.add(key)
             changed = true

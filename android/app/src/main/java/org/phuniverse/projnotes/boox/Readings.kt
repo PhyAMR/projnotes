@@ -21,8 +21,14 @@ import org.json.JSONObject
  * newer than the reading (an answer written again keeps its file name).
  */
 class Readings private constructor(private val byPicture: Map<String, Reading>, private val made: Long) {
-    /** The text, a line per line or run of lines read (maths as `$…$`), and the lines the reader was unsure of. */
-    class Reading(val text: String, val unsure: List<String>)
+    /**
+     * The text, a line per line or run of lines read (maths as `$…$`), the lines the reader
+     * was unsure of, and what it found that isn't text ("a sketch"). With [marks] the reading
+     * is shown but not kept: keeping the text deletes the picture, and the drawing with it.
+     */
+    class Reading(val text: String, val unsure: List<String>, val marks: List<String> = emptyList()) {
+        val keepable get() = marks.isEmpty()
+    }
 
     /** The reading of [c]'s handwriting, when [c] is handwriting only and the reading is of its picture as it is. */
     fun of(tree: Tree, c: Content?): Reading? {
@@ -54,16 +60,17 @@ class Readings private constructor(private val byPicture: Map<String, Reading>, 
             val a = x.optJSONArray("read") ?: return null
             val lines = ArrayList<String>()
             val unsure = ArrayList<String>()
+            val marks = ArrayList<String>()
             for (i in 0 until a.length()) {
                 val r = a.optJSONObject(i) ?: continue
                 val t = r.optString("text").trim()
-                // marks ("a squiggle, not read") are not text
-                val line = when (r.optString("kind")) { "text" -> t; "math" -> "\$$t\$"; else -> "" }
+                // marks ("a sketch", "a squiggle, not read") are not text: noted, not kept
+                val line = when (r.optString("kind")) { "text" -> t; "math" -> "\$$t\$"; else -> { if (t.isNotBlank()) marks.add(t); "" } }
                 if (t.isBlank() || line.isBlank()) continue
                 lines.add(line)
                 if (r.optBoolean("unsure")) unsure.add(line)
             }
-            return if (lines.isEmpty()) null else Reading(lines.joinToString("\n"), unsure)
+            return if (lines.isEmpty()) null else Reading(lines.joinToString("\n"), unsure, marks)
         }
     }
 }
@@ -85,6 +92,11 @@ class KeepTextScreen(a: MainActivity, private val entry: ShelfEntry, private val
         val c = contentOf(Study.load(tree, entry))
         val r = Readings.load(tree, entry).of(tree, c)
         val title = if (item == "before") Reflection.BEFORE[part] ?: "Before reading" else entry.title
+        if (r != null && !r.keepable) {
+            val top = Ui.topBar(a, title, "Keep as text", { a.onBackPressed() })
+            return Ui.screen(a, top, Ui.padded(a, Ui.text(a, "This page also has ${r.marks.joinToString(", ")}, which text " +
+                "can't hold: it stays handwriting.", 19f, Type.serifItalic), 20f, 20f))
+        }
         if (c == null || r == null) {
             val top = Ui.topBar(a, title, "Keep as text", { a.onBackPressed() })
             return Ui.screen(a, top, Ui.padded(a, Ui.text(a, "Nothing to keep here: it is text already, " +
@@ -126,14 +138,16 @@ class KeepTextScreen(a: MainActivity, private val entry: ShelfEntry, private val
     private fun keep() {
         val s = Study.load(tree, entry)
         val c = contentOf(s)
-        val text = (typed ?: Readings.load(tree, entry).of(tree, c)?.text).orEmpty().trim()
+        val r = Readings.load(tree, entry).of(tree, c)
+        val text = (typed ?: r?.text).orEmpty().trim()
         if (c == null || c.ink.isBlank()) { a.toast("It changed meanwhile: nothing kept"); a.pop(); return }
+        if (r != null && !r.keepable) { a.toast("It has a drawing: it stays handwriting"); a.pop(); return }
         if (text.isBlank()) { a.toast("The text is empty: nothing kept"); return }
         val kept = Content(text, "", Content.RECOGNIZED)
         if (item == "before") s.before?.parts?.set(part, kept)
         else s.items.firstOrNull { it.id == item }?.let { if (part == "answer") it.answer = kept else it.body = kept }
         Study.save(tree, s)
-        runCatching { tree.delete(c.ink) }
+        Study.dropInk(tree, c.ink)
         a.toast("Kept as text; its handwriting is gone from the Boox")
         a.pop()
     }

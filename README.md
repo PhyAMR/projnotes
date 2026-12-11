@@ -273,6 +273,7 @@ notes-boox questions pmls   # open questions of a community (or of one source, b
 notes-boox questions --all  # every question, its state and its next review
 notes-boox check            # what doesn't match: shelf entries, handwriting on the laptop, conflicts
 notes-boox ask SLUG "Why…?" --page 12              # a question, for the Boox to take in (or --highlight ID)
+notes-boox ask SLUG "P24 · Step 3 · …" --note      # a note on the page instead (a to-do): never reviewed
 notes-boox answer SLUG ID "In my words…"           # an answer, into the source's reading card
 notes-boox note SLUG "…" --title T --tags a,b --page 12 --quote "…"   # a note of your own from it
 ```
@@ -442,7 +443,10 @@ reads it when it changes (`notes-ocr ink` does it now) and writes
   Before page) is read line by line with [TrOCR](https://huggingface.co/microsoft/trocr-base-handwritten)
   (handwritten English, MIT). On your own notes it read 6 lines of 7 word for
   word, where OCRia got 86% of the words wrong. A line that looks like maths
-  goes to TexTeller.
+  goes to TexTeller. Writing turned sideways along a margin is turned upright
+  first: the order you drew the strokes in shows which way it runs, and its
+  lines are split where the pen goes back to start a new one, so sloping lines
+  stay whole.
 - **Circles** are matched with what they enclose: a figure panel (its letter
   found by Tesseract), an equation (its LaTeX), lines of text (quoted). The
   printed part you circled is saved in `<project>/media/`, so the entry shows

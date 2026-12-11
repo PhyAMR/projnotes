@@ -345,8 +345,8 @@ object Study {
             val gone = s.items.flatMap { tidy(it, s, apply = true) }
             if (gone.isEmpty()) continue
             save(tree, s)
-            gone.forEach { p -> runCatching { tree.delete(p) } }
-            n += gone.size
+            gone.forEach { p -> if (tree.exists(p)) runCatching { tree.delete(p) } }
+            n += gone.count { !it.endsWith(".strokes.json") }
         }
         return n
     }
@@ -361,9 +361,20 @@ object Study {
         }
         if (it.isQuestion && it.body.text.isNotBlank() && it.body.ink.isNotBlank()) {
             gone.add(it.body.ink)
+            gone.add(strokesPath(it.body.ink))
             if (apply) it.body = it.body.copy(ink = "")
         }
         return gone
+    }
+
+    /** The strokes kept beside a pen page's picture (`<name>.strokes.json`), to change it later. */
+    fun strokesPath(ink: String) = ink.removeSuffix(".png") + ".strokes.json"
+
+    /** Delete a pen page: its picture, and its strokes if they were kept. */
+    fun dropInk(tree: Tree, ink: String) {
+        runCatching { tree.delete(ink) }
+        val s = strokesPath(ink)
+        if (tree.exists(s)) runCatching { tree.delete(s) }
     }
 
     /** Delete a note or question, and the pictures that were only its own. */
@@ -372,8 +383,8 @@ object Study {
         val it = s.items.firstOrNull { i -> i.id == id } ?: return false
         s.items.remove(it)
         save(tree, s)
-        listOfNotNull(it.body.ink, it.passageImg, it.answer?.ink).filter { p -> p.isNotBlank() }
-            .forEach { p -> runCatching { tree.delete(p) } }
+        listOfNotNull(it.body.ink, it.answer?.ink).filter { p -> p.isNotBlank() }.forEach { p -> dropInk(tree, p) }
+        if (it.passageImg.isNotBlank()) runCatching { tree.delete(it.passageImg) }
         return true
     }
 

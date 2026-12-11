@@ -15,6 +15,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Show what was written: typed text, or the pen page as a picture (see [inkPicture] for
@@ -64,12 +66,29 @@ fun picture(a: MainActivity, bmp: Bitmap?, maxH: Int): ImageView = ImageView(a).
 
 /** Where pen pages and typed text go. */
 object Capture {
-    /** Store a note's, question's or answer's content: the pen page as `<base>.png`. */
+    /**
+     * Store a note's, question's or answer's content: the pen page as `<base>.png`, and its
+     * strokes as `<base>.strokes.json`, so the page can be changed stroke by stroke later. No
+     * strokes when the picture has an older one in it (whose strokes are gone), and none left
+     * behind from before.
+     */
     fun store(a: MainActivity, base: String, r: PenPadScreen.Result): Content? = runCatching {
+        val tree = a.tree!!
         var ink = ""
-        r.png?.let { bytes -> a.tree!!.write("$base.png", bytes); ink = "$base.png" }
+        r.png?.let { bytes -> tree.write("$base.png", bytes); ink = "$base.png" }
+        val sp = Study.strokesPath("$base.png")
+        val kept = r.strokes
+        if (r.png != null && !kept.isNullOrEmpty())
+            tree.writeText(sp, JSONObject().put("version", 1).put("strokes", JSONArray(kept.map { it.json() })).toString())
+        else if (tree.exists(sp)) tree.delete(sp)
         Content(r.text.trim(), ink, if (r.text.isBlank()) "" else r.how.ifBlank { Content.TYPED })
     }.onFailure { a.toast("Could not save: ${it.message}") }.getOrNull()
+
+    /** The strokes kept beside a pen page's picture ([store]), or null when there are none. */
+    fun strokesOf(tree: Tree, ink: String): List<Stroke>? = tree.readText(Study.strokesPath(ink))?.let { t ->
+        runCatching { JSONObject(t).getJSONArray("strokes").let { s -> (0 until s.length()).map { Stroke.of(s.getJSONObject(it)) } } }
+            .getOrNull()
+    }
 
     /**
      * A fleeting note for the laptop's inbox, as text only: `inbox/phone/boox-<time>.md` (the
@@ -99,8 +118,14 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
                    private val context: Context?, private val onSave: (Result) -> Boolean) : Screen(a) {
     enum class Mode { NOTE, QUESTION, ANSWER, FLEETING }
     class Context(val text: String, val picture: Bitmap?, val hint: String, val question: Content? = null)
-    /** [how]: "recognized" when the text came from the recognizer (even if corrected), else "typed". */
-    class Result(val text: String, val png: ByteArray?, val notHere: Boolean = false, val how: String = "")
+    /**
+     * [how]: "recognized" when the text came from the recognizer (even if corrected), else
+     * "typed". [strokes]: the page's strokes, to keep beside its picture (null when the picture
+     * has an older one in it). [changed]: false when changing an answer and only the question
+     * changed. [question]: the question's text, when it was corrected here.
+     */
+    class Result(val text: String, val png: ByteArray?, val notHere: Boolean = false, val how: String = "",
+                 val strokes: List<Stroke>? = null, val changed: Boolean = true, val question: String? = null)
 
     private var strokes: List<Stroke> = emptyList()
     private var typed = ""
@@ -126,6 +151,21 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
     /** Set to offer "Delete question" (answering a question): true when it was deleted. */
     var onDelete: (() -> Boolean)? = null
 
+    /** An answer given before, to change: its text goes in the typing field, its pen page under the pen. */
+    var previous: Content? = null
+    /** The question's text, to correct it here ("Edit question"); null: not offered. */
+    var questionText: String? = null
+    /** Opens the page the question is on; what you wrote here waits for you to come back. */
+    var onOpenPage: (() -> Unit)? = null
+
+    private var primed = false
+    private var questionStart: String? = null
+    private var editingQuestion = false
+    /** The earlier answer's picture, when its strokes weren't kept: at the top of the page, under the pen. */
+    private var base: Bitmap? = null
+    /** The answer itself changed (changing one given before). */
+    private var touched = false
+
     private var hwr: Hwr? = null
     private var read: String? = null
     private var readOf: List<Stroke>? = null
@@ -136,14 +176,36 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
     private var fromReading = false
     private var saving = false
 
+    /**
+     * Once, changing an answer given before: its text to type on, and its pen page, as strokes
+     * when they were kept (every stroke can then be erased), else as the picture under the pen.
+     */
+    private fun prime() {
+        primed = true
+        questionStart = questionText
+        val p = previous ?: return
+        typed = p.text
+        if (p.ink.isNotBlank()) {
+            val kept = Capture.strokesOf(tree, p.ink)
+            if (kept != null) strokes = kept else base = loadBitmap(tree, p.ink, a.resources.displayMetrics.widthPixels)
+        }
+        typing = p.ink.isBlank() && p.text.isNotBlank()
+    }
+
+    /** The question's corrected text, when it was changed here (never blank). */
+    private fun changedQuestion(): String? =
+        questionText?.trim()?.takeIf { it.isNotBlank() && it != questionStart?.trim() }
+
     override fun view(): View {
+        if (!primed) prime()
         val iv = InkView(a, Ui.dp(a, 1.4f).toFloat())
         ink = iv
         // the page has no end: a finger moves it down to write further (the pen never scrolls)
         iv.scrollable = true
         iv.offset = scrollTop
         iv.setStrokes(strokes)
-        iv.onStroke = { strokes = ArrayList(iv.strokes) }       // nothing else changes while you write
+        iv.under = base
+        iv.onStroke = { strokes = ArrayList(iv.strokes); touched = true }   // nothing else changes while you write
         iv.onScroll = { moving -> a.pen.scrolling(iv, moving); if (!moving) scrollTop = iv.offset }
         if (reading && hwr == null) hwr = Hwr(a).also { it.warm() }
         val edit = EditText(a).apply {
@@ -164,13 +226,14 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, af: Int) {}
                 override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) { typed = s?.toString() ?: "" }
+                override fun afterTextChanged(s: Editable?) { typed = s?.toString() ?: ""; touched = true }
             })
             visibility = if (typing) View.VISIBLE else View.GONE
         }
         iv.visibility = if (typing) View.GONE else View.VISIBLE
         iv.eraseMode = erasing
         val actions = mutableListOf<View>()
+        onOpenPage?.let { open -> actions.add(Ui.icon(a, R.drawable.ic_open, "Open the page") { a.pen.detach(); open() }) }
         if (!typing) actions.add(Ui.toggle(a, R.drawable.ic_eraser, if (erasing) "Eraser on" else "Eraser", erasing) {
             erasing = !erasing; a.refresh()
         })
@@ -204,8 +267,36 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
         }
         val maxH = a.resources.displayMetrics.heightPixels / 4
         context?.question?.let { q ->
-            ctxBox.addView(Ui.label(a, "Question"))
-            ctxBox.addView(contentView(a, q, 21f, maxH))
+            val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            head.addView(Ui.label(a, "Question"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (questionText != null) head.addView(Ui.btn(a, if (editingQuestion) "Done" else "Edit question", quiet = true, small = true) {
+                editingQuestion = !editingQuestion; a.refresh()
+            })
+            ctxBox.addView(head)
+            if (editingQuestion) {
+                // a question kept as handwriting shows it, to type it from
+                if (q.ink.isNotBlank() && q.text.isBlank()) ctxBox.addView(contentView(a, Content(ink = q.ink), 21f, maxH))
+                val qe = EditText(a).apply {
+                    setText(questionText)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+                    typeface = Type.serif
+                    setBackgroundColor(Ui.PAPER)
+                    setTextColor(Ui.INK)
+                    setHintTextColor(Ui.INK)
+                    hint = "Type the question"
+                    addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, af: Int) {}
+                        override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                        override fun afterTextChanged(s: Editable?) { questionText = s?.toString() ?: "" }
+                    })
+                }
+                ctxBox.addView(qe)
+                qe.post {
+                    qe.requestFocus()
+                    qe.setSelection(qe.text.length)
+                    (a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(qe, 0)
+                }
+            } else ctxBox.addView(contentView(a, changedQuestion()?.let { Content(it) } ?: q, 21f, maxH))
         }
         context?.picture?.let { bmp -> ctxBox.addView(picture(a, bmp, maxH).apply { setPadding(0, Ui.dp(a, 8f), 0, 0) }) }
         if (context?.picture == null && !context?.text.isNullOrBlank())
@@ -250,17 +341,31 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
             col.addView(line)
             col.addView(Ui.rule(a))
         }
+        if (base != null && !typing) {
+            // an answer saved before its strokes were kept: one picture, to write under or beside
+            val line = LinearLayout(a).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val p = Ui.dp(a, 20f)
+                setPadding(p, Ui.dp(a, 8f), p, Ui.dp(a, 8f))
+            }
+            line.addView(Ui.meta(a, "Your answer so far is the picture at the top: write under or beside it.", 12.5f),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            line.addView(Ui.btn(a, "Start again", quiet = true, small = true) { base = null; touched = true; a.refresh() })
+            col.addView(line)
+            col.addView(Ui.rule(a))
+        }
         val area = FrameLayout(a).apply { addView(iv); addView(edit) }
         col.addView(area, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        if (typing) edit.post {
+        if (typing && !editingQuestion) edit.post {
             edit.requestFocus()
             (a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(edit, 0)
         }
-        if (!typing && !erasing) a.pen.attach(iv) else a.pen.detach()
+        if (!typing && !erasing && !editingQuestion) a.pen.attach(iv) else a.pen.detach()
         return Ui.screen(a, top, col)
     }
 
-    private fun hasContent() = strokes.isNotEmpty() || typed.isNotBlank()
+    private fun hasContent() = strokes.isNotEmpty() || typed.isNotBlank() || base != null
 
     private fun readsText(): String = when {
         unread -> "could not read the handwriting: write it again, or type it"
@@ -306,7 +411,7 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
         // the pen service hands a stroke over a moment after the pen lifts
         if (!waited && ink?.external == true) { waited = true; a.main.postDelayed({ save(notHere) }, 400); return }
         waited = false
-        if (!notHere && !hasContent()) { a.toast("Nothing written yet"); return }
+        if (!notHere && !hasContent() && changedQuestion() == null) { a.toast("Nothing written yet"); return }
         if (question && !typing && typed.isBlank()) {
             // a question is its text: Save without Read reads the ink and shows the text first;
             // the next Save keeps it. Nothing is kept if nothing was read.
@@ -331,7 +436,9 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
     }
 
     private fun finish(notHere: Boolean) {
-        val png = if (!question && strokes.isNotEmpty()) ink?.png() else null      // questions keep no ink
+        // changing an answer: it is written again only if it changed (the question may be all that did)
+        val changed = if (previous == null) hasContent() else touched
+        val png = if (!question && changed && (strokes.isNotEmpty() || base != null)) ink?.png() else null  // questions keep no ink
         val text = typed.ifBlank { if (question && readOf === strokes) read.orEmpty() else "" }.trim()
         if (question && text.isBlank()) { a.toast("Nothing to save yet"); return }
         val how = when {
@@ -340,14 +447,16 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
             else -> Content.TYPED
         }
         a.pen.detach()
-        if (onSave(Result(text, png, notHere, how))) {
+        if (onSave(Result(text, png, notHere, how, if (png != null && base == null) strokes else null, changed, changedQuestion()))) {
             if (question) a.toast("Saved: “$text”")
             a.pop()
         }
     }
 
     override fun back(): Boolean {
-        if (!hasContent()) return false
+        val asked = changedQuestion() != null
+        if (!hasContent() && !asked) return false
+        if (previous != null && !touched && !asked) return false     // an answer opened and left as it was
         if (unread) return false            // asked once already: leave without saving
         save(false)
         return true
@@ -374,23 +483,41 @@ class PenPadScreen(a: MainActivity, private val mode: Mode, private val header: 
 }
 
 /** Answer a question (or close it as not answered by the text). */
+/**
+ * Answer a question (or close it as not answered by the text), or change one: an answer
+ * given before opens as it was, and the question's own text can be corrected. Changing an
+ * answer keeps its date and its reviews.
+ */
 fun answer(a: MainActivity, entry: ShelfEntry, q: Item, after: () -> Unit = {}) {
     val passage = if (q.passageImg.isNotBlank()) a.tree?.let { loadBitmap(it, q.passageImg, a.resources.displayMetrics.widthPixels) } else null
-    a.push(PenPadScreen(a, PenPadScreen.Mode.ANSWER, "p. ${q.page + 1}",
-        PenPadScreen.Context(q.passage, passage, "In your words. Read the part it is about first if you need to.", q.body)) { r ->
+    val before = q.answer?.takeIf { !it.isEmpty }
+    val hint = if (before != null) "Your answer as you left it: change it, or add to it."
+        else "In your words. Read the part it is about first if you need to."
+    a.push(PenPadScreen(a, PenPadScreen.Mode.ANSWER, "p. ${q.page + 1}", PenPadScreen.Context(q.passage, passage, hint, q.body)) { r ->
         val tree = a.tree!!
         val src = Study.load(tree, entry)
         val item = src.items.firstOrNull { it.id == q.id } ?: return@PenPadScreen false
+        r.question?.let { t ->
+            val old = item.body
+            // corrected recognizer text still came from your handwriting; a question typed over its ink is typed
+            item.body = Content(t, "", if (old.text.isNotBlank()) old.how.ifBlank { Content.TYPED } else Content.TYPED)
+            if (old.ink.isNotBlank()) Study.dropInk(tree, old.ink)
+        }
         if (r.notHere) item.status = "nothere"
-        else {
-            item.answer = Capture.store(a, Study.inkDir(entry) + "/${item.id}-answer", r) ?: return@PenPadScreen false
-            item.status = "answered"
-            item.answered = Study.today()
+        else if (r.changed) {
+            val old = item.answer
+            val new = Capture.store(a, Study.inkDir(entry) + "/${item.id}-answer", r) ?: return@PenPadScreen false
+            if (old != null && old.ink.isNotBlank() && old.ink != new.ink) Study.dropInk(tree, old.ink)
+            item.answer = new
+            if (item.status != "answered") { item.status = "answered"; item.answered = Study.today() }
         }
         Study.save(tree, src)
         after()
         true
     }.apply {
+        previous = before
+        questionText = q.body.text
+        onOpenPage = if (entry.onShelf) ({ openSource(a, entry, q.page) }) else null
         // a question that isn't one ("No more questions") can go
         onDelete = { a.tree?.let { Study.deleteItem(it, entry, q.id) } == true }
     })
@@ -419,8 +546,8 @@ class SheetScreen(a: MainActivity, private val entry: ShelfEntry, private val go
         for (q in qs) {
             val state = when (q.status) {
                 "open" -> "open · tap to answer"
-                "nothere" -> "not answered by the text"
-                else -> review.plan(q).let { if (it.known) "known" else "answered · next review ${it.due}" }
+                "nothere" -> "not answered by the text · tap to change"
+                else -> review.plan(q).let { if (it.known) "known" else "answered · next review ${it.due}" } + " · tap to change"
             }
             val where = (if (q.origin == "before") "before reading" else "p. ${q.page + 1}") +
                 if (q.origin == "laptop") " · from the laptop" else ""
@@ -470,6 +597,7 @@ class SheetScreen(a: MainActivity, private val entry: ShelfEntry, private val go
         val r = readings.of(tree, c) ?: return
         doc.label("Read on the laptop")
         doc.para(Norg.inline(r.text.replace("\n", " / ")))
+        if (!r.keepable) { doc.meta("It also has ${r.marks.joinToString(", ")}: it stays handwriting"); return }
         doc.row("Keep as text", "check it against your writing; then the handwriting goes" +
             if (r.unsure.isNotEmpty()) " · the reader was unsure in places" else "", target)
     }
@@ -486,7 +614,7 @@ class SheetScreen(a: MainActivity, private val entry: ShelfEntry, private val go
         }
         if (!target.startsWith("item:")) return super.link(target)
         val it = src.items.firstOrNull { i -> i.id == target.removePrefix("item:") } ?: return
-        if (it.isOpen) { answer(a, entry, it); return }
+        if (it.isQuestion) { answer(a, entry, it); return }       // its page opens from there
         val go = goPage
         if (go != null) { a.pop(); go(it.page) } else openSource(a, entry, it.page)
     }

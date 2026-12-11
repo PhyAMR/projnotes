@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * A PDF's layout, made on the laptop by `notes-ocr` (lib/pdflayout.py, format versions 1-2) and
+ * A PDF's layout, made on the laptop by `notes-ocr` (lib/pdflayout.py, format "notes-ocr layout") and
  * synced next to the PDF as `<project>/boox/<slug>.layout.json`: each page's regions in
  * reading order (title, text, equation, figure, table, caption), their text (OCR lines on
  * pages without a text layer), and displayed equations as LaTeX with their number.
@@ -80,8 +80,12 @@ class Layout private constructor(private val pages: Map<Int, Page>) {
 
     companion object {
         private const val TAG = "BooxLayout"
-        /** The format versions this app reads. */
-        private val VERSIONS = 1..2
+        /**
+         * The file's shape is its `format`. Its `version` is the reading's (the laptop raises it to
+         * read every PDF again with better models) and says nothing about the shape, so it is not
+         * checked: checking it hid every layout from 2026-12-08 to 12-10, when version 3 came.
+         */
+        private const val FORMAT = "notes-ocr layout"
         fun path(e: ShelfEntry) = "${e.box}/${e.slug}.layout.json"
 
         private class Cached(val modified: Long, val layout: Layout?)
@@ -98,8 +102,7 @@ class Layout private constructor(private val pages: Map<Int, Page>) {
             synchronized(cache) { cache[p]?.takeIf { it.modified == modified }?.let { return it.layout } }
             val layout = runCatching {
                 val o = JSONObject(tree.readText(p) ?: return null)
-                // versions 1 and 2 share the format (2 joins letter-spaced titles and reads "(5-28)" as 5.28)
-                if (o.optString("format") != "notes-ocr layout" || o.optInt("version") !in VERSIONS) return@runCatching null
+                if (o.optString("format") != FORMAT) { Log.w(TAG, "$p: not a layout this app reads (${o.optString("format")})"); return@runCatching null }
                 val size = o.optLong("size", -1L)
                 val pdfSize = tree.size(e.shelf)
                 if (size > 0 && pdfSize > 0 && size != pdfSize) { Log.i(TAG, "$p is for another version of the PDF"); return@runCatching null }

@@ -250,7 +250,11 @@ text layer, or scans whose layout has arrived; the band is the one grey in the a
 displayed equations) and writes `<slug>.layout.json` next to it, which syncs to the Boox.
 The app only reads it, and reads it again whenever it changes, so it can arrive after you
 started reading; a layout made from another version of the PDF (its size differs) is
-ignored. With it:
+ignored. The app checks the file's `format` ("notes-ocr layout"), not its `version`: the
+version is the reading's (the laptop raises it to read every PDF again with better models)
+and says nothing about the file's shape. Checking it hid every layout from the app from
+2026-12-08, when the laptop moved to version 3, to 12-10: scans had no words to select,
+and equation blocks and block links were gone. With it:
 
 - **Scans select like text pages.** On a page without a text layer the words come from
   the OCR lines; a line is split into words by character count (OCRia gives line boxes
@@ -362,7 +366,9 @@ can't stand in for it.
   text* puts the text in its place (`"how": "recognized"`, so it shows in italic like the
   recognizer's) and deletes the picture on the Boox (the backup's trash keeps it). A
   reading is found by the picture it was read from and counts only while that picture is
-  no newer than the reading (an answer written again keeps its file name). The laptop then
+  no newer than the reading (an answer written again keeps its file name). A reading that
+  found something text can't hold (a sketch, a squiggle) is shown but not offered: keeping
+  the text would delete the picture, and the drawing with it. The laptop then
   reads only the Before pictures the data points to, so an older picture of a part doesn't
   come back in the ink sheet. *Limits:* only what `notes-ocr` has read (writing and lines
   of maths, not marks or sketches), and it is your check that makes it right: nothing is
@@ -382,7 +388,35 @@ A question has three states, and the app keeps track of each one.
 
 **Checking that you answered:** open questions show on Today, on the source's sheet
 and in its community; nothing is closed without an answer or your explicit "not
-answered here". **Limits:** the app can't judge whether an answer is right, only that
+answered here".
+
+**Changing a question or its answer (built 2026-12-10).** Every question opens its answer
+page from the sheet and the highlight card, answered or not ("tap to change"):
+
+- **The answer opens as you left it.** Typed text is in the typing field. A pen answer
+  opens as its strokes, so any of them can be erased and the page written on further.
+  For that, every pen page is now saved with its strokes beside the picture
+  (`<id>-answer.strokes.json` in `_ink`).
+- **Answers saved before 2026-12-10 have only a picture.** It sits at the top of the page
+  without end, with "Your answer so far is the picture at the top: write under or beside
+  it" and **Start again** to drop it. Saved, the picture and the new strokes become one
+  picture. Such a page keeps no strokes file, since the old part has none. The old picture
+  doesn't remember where on the page it was written, so it sits against the top-left
+  corner.
+- **Edit question** corrects the question's text in place, with the Boox's keyboard (its
+  handwriting pad included). A question kept as handwriting shows its ink there, to type
+  it from, and loses the ink once it has text.
+- **The page button opens the PDF** at the question's page. Back returns to the answer as
+  you left it.
+- **Saving:**
+  - A changed answer keeps its date and its reviews.
+  - A question closed as "not in the text" that now gets an answer becomes answered today.
+  - Leaving a page you didn't change saves nothing.
+
+Tested on the Boox: a test question answered with the pen, opened again, one word erased
+(9 of 10 strokes kept), its text corrected, then opened as a picture-only answer with a
+line added below it (one 1374 × 715 picture, no strokes file). Leaving it unchanged
+touched nothing. *Limits:* notes can't be opened again yet (the sheet opens their page). **Limits:** the app can't judge whether an answer is right, only that
 one exists; correctness is checked in review against the source.
 
 ### 5.6 Review
@@ -419,6 +453,14 @@ questions it names onto it, so they open from the page with a tap, like question
 your own highlights. A question already on a highlight of yours stays there; a highlight
 deleted on the Boox doesn't come back (`h:<id>` in `laptopTaken`). First used for the
 toggle-switch presentation's questions, each on the sentence it comes from.
+
+**Notes from the laptop (built 2026-12-11).** A laptop item can also be a note (`kind:
+note`, `notes-boox ask … --note`): it joins the source's notes, on its highlight, marked
+*from the laptop*, and is never reviewed. It is for what you have to do rather than
+what you have to know: first used for the PCN project's to-dos, each on the passage of
+the course notes, the labs or the PRL it needs, and starting with its project's number
+(`P24 · Step 21 · …`, `P45 · …`). What to understand stays a question, so it is
+reviewed. *Limits:* an app older than this takes a laptop note in as a question.
 
 **Calibration:** the app counts how often a question you graded *recalled* is missed
 next time, and shows that rate weekly: it tells you whether your grading is too kind.
@@ -497,11 +539,11 @@ take no extra space until one side changes.
 ~/notes/<project>/boox/<slug>.norg          Boox: its sheet, text only (notes, questions, answers, by page)
 ~/notes/<project>/boox/<slug>.layout.json   laptop (notes-ocr): regions, text, OCR lines of scans, equations as LaTeX
 ~/notes/<project>/boox/<slug>.ink.json      laptop (notes-ocr): what it read of the ink backup; the Boox offers it as text
-Boox: notes/_ink/<project>/<slug>/…         Boox: pen strokes per page, pen notes, pictures of equations and wordless marks
+Boox: notes/_ink/<project>/<slug>/…         Boox: pen strokes per page, pen pages (picture + .strokes.json), pictures of equations and wordless marks
                                             (backed up one way to the laptop's ~/.local/share/boox-ink)
 ~/notes/_boox/review.tsv                    Boox: one line per review (question, date, grade)
 ~/notes/_boox/state.json                    Boox: the source you read last
-~/notes/_boox/laptop.json                   laptop (folio, notes-boox): questions, answers and their passages written there
+~/notes/_boox/laptop.json                   laptop (folio, notes-boox): questions, notes, answers and their passages written there
 ~/notes/inbox/phone/boox-<time>.md          Boox: fleeting notes as text (the laptop marks them via: boox)
 ```
 

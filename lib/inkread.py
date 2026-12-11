@@ -26,7 +26,10 @@ Page writing is taken apart stroke by stroke:
   line by line with TrOCR (handwritten English, MIT). On your own pen notes it
   read 6 lines of 7 word for word; OCRia, the photo OCR, got 86% of the words
   wrong. A line that reads like maths rather than words also goes to
-  TexTeller.
+  TexTeller. Writing turned sideways (along a margin) is turned upright
+  first: the order its strokes were drawn in shows which way it runs; its
+  pieces, which slow writing leaves more than 3 s apart, are joined; and its
+  lines are split where the pen goes back to start a new one.
 
 What it read goes to OUT, next to the Boox's sheet (which stays the Boox's),
 in the same format: a heading per place, the text or the mark, and the
@@ -38,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import itertools
 import json
 import math
 import os
@@ -604,6 +608,151 @@ def where_in(box: list[float], whole: list[float]) -> str:
     return " ".join(x for x in (v, h) if x) or "middle"
 
 
+# ---------------------------------------------------------------- writing turned sideways
+
+SIDEWAYS_GAP = 0.03   # pieces of sideways writing closer than this (page widths) are one note
+
+
+def direction(group: list[Stroke], aspect: float) -> str:
+    """Tell which way a piece of writing runs, from the order its strokes were drawn.
+
+    Writing moves on letter by letter: across the page for ordinary lines, up
+    or down it for writing turned sideways (along a margin). Single letters
+    wobble, dots and crossings go back, so only the overall drift counts, and
+    jumps to the next line are left out.
+
+    Parameters
+    ----------
+    group : list of Stroke
+        One piece of writing.
+    aspect : float
+        The page's height over its width (page fractions to the same unit).
+
+    Returns
+    -------
+    str
+        ``"up"`` (read bottom to top), ``"down"`` (top to bottom), or ``""``
+        for ordinary writing or too little to tell.
+    """
+    c = [centre(s.box) for s in sorted(group, key=lambda s: s.t)]
+    sx = sy = 0.0
+    for (x0, y0), (x1, y1) in itertools.pairwise(c):
+        dx, dy = x1 - x0, (y1 - y0) * aspect
+        if math.hypot(dx, dy) <= 0.03:      # the next letter, not the next line
+            sx, sy = sx + dx, sy + dy
+    if abs(sy) >= 0.03 and abs(sy) > 2 * abs(sx):
+        return "up" if sy < 0 else "down"
+    return ""
+
+
+def join_sideways(groups: list[list[Stroke]], aspect: float) -> list[list[Stroke]]:
+    """Join the pieces of a sideways note that pauses split apart.
+
+    Writing sideways is slow: the pauses between its words are longer than
+    the 3 s that separate notes (``marks``). Pieces that run the same way, or
+    are too short to tell, and lie within ``SIDEWAYS_GAP`` of each other are one
+    note when at least one of them is sideways. Ordinary writing is left as it is.
+
+    Parameters
+    ----------
+    groups : list of list of Stroke
+        The page's pieces of writing.
+    aspect : float
+        The page's height over its width.
+
+    Returns
+    -------
+    list of list of Stroke
+        The pieces, sideways notes joined.
+    """
+    def far(a: list[Stroke], b: list[Stroke]) -> float:
+        p, q = box_of(a), box_of(b)
+        return gap([p[0], p[1] * aspect, p[2], p[3] * aspect], [q[0], q[1] * aspect, q[2], q[3] * aspect])
+
+    groups = [list(g) for g in groups]
+    joined = True
+    while joined:
+        joined = False
+        ways = [direction(g, aspect) for g in groups]
+        for i in range(len(groups)):
+            for j in range(i + 1, len(groups)):
+                a, b = ways[i], ways[j]
+                if (a or b) and (not a or not b or a == b) and far(groups[i], groups[j]) < SIDEWAYS_GAP:
+                    # a piece of ordinary writing stays apart: "too short to tell" means few strokes
+                    if (not a and len(groups[i]) >= 6) or (not b and len(groups[j]) >= 6):
+                        continue
+                    groups[i] = sorted(groups[i] + groups[j], key=lambda s: s.t)
+                    del groups[j]
+                    joined = True
+                    break
+            if joined:
+                break
+    return groups
+
+
+def lines_in_order(group: list[Stroke]) -> list[list[Stroke]]:
+    """Split upright writing into lines in the order it was written.
+
+    A new line starts where the pen goes back left and down, so lines that
+    slope (as sideways writing in a margin does) stay whole; a stroke added
+    later to an earlier line (a dot, a crossing) joins the line it sits on.
+
+    Parameters
+    ----------
+    group : list of Stroke
+        The writing, upright (``upright``).
+
+    Returns
+    -------
+    list of list of Stroke
+        Its lines, top to bottom.
+    """
+    tall = sorted(s.box[3] - s.box[1] for s in group)
+    h = max(0.012, tall[len(tall) // 2])
+    lines: list[list[Stroke]] = []
+    for s in sorted(group, key=lambda s: s.t):
+        cx, cy = centre(s.box)
+        if lines:
+            cur = lines[-1]
+            right = max(x.box[2] for x in cur)
+            mid = sum(centre(x.box)[1] for x in cur) / len(cur)
+            if not (cx < right - 6 * h and cy > mid + 0.5 * h):
+                # the same line, unless it sits clearly on an earlier one
+                near = min(lines, key=lambda l: abs(cy - sum(centre(x.box)[1] for x in l) / len(l)))
+                (near if abs(cy - mid) > 1.5 * h else cur).append(s)
+                continue
+        lines.append([s])
+    return sorted(lines, key=lambda l: sum(centre(x.box)[1] for x in l) / len(l))
+
+
+def upright(group: list[Stroke], way: str, aspect: float) -> list[Stroke]:
+    """Turn sideways writing upright, so it is read along its own lines.
+
+    Parameters
+    ----------
+    group : list of Stroke
+        The writing.
+    way : str
+        ``"up"`` or ``"down"``, from ``direction``.
+    aspect : float
+        The page's height over its width.
+
+    Returns
+    -------
+    list of Stroke
+        The same strokes turned a quarter (page widths on both axes): its lines
+        run left to right and follow each other downwards.
+    """
+    out = []
+    for s in group:
+        flat: list[float] = []
+        for x, y in s.pts:
+            X, Y = x, y * aspect
+            flat += [-Y, X, 0.0] if way == "up" else [Y, -X, 0.0]
+        out.append(Stroke({"p": flat, "t": s.t * 1000.0, "w": s.w}))
+    return out
+
+
 def page_entries(n: int, strokes: list[Stroke], doc, layout: dict, readers: Readers, media: Path | None,
                  stem: str) -> list[dict]:
     """Read one page's writing and marks.
@@ -640,12 +789,16 @@ def page_entries(n: int, strokes: list[Stroke], doc, layout: dict, readers: Read
     def nearest_block(box: list[float]) -> dict | None:
         return min(blocks, key=lambda b: gap(b["box"], box), default=None)
 
-    # Each piece of writing, read.
+    # Each piece of writing, read (writing turned sideways along a margin, turned upright first).
+    w_pt, h_pt = page.get_size()
+    aspect = h_pt / w_pt if w_pt else 1.0
     writings = []
-    for g in m["writing"]:
+    for g in join_sideways(m["writing"], aspect):
         if sum(s.length for s in g) < 0.012:
             continue                                   # a dot or a speck, not writing
-        read = read_lines(readers, [draw(l) for l in writing_lines(g)])
+        way = direction(g, aspect)
+        lines = lines_in_order(upright(g, way, aspect)) if way else writing_lines(g)
+        read = read_lines(readers, [draw(l) for l in lines])
         writings.append(dict(box=box_of(g), read=read, linked=None))
 
     # Circles: what they enclose.

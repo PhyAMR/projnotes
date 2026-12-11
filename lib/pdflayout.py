@@ -60,6 +60,9 @@ import traceback
 from pathlib import Path
 
 VERSION = 3   # 2: letter-spaced titles joined, "5-28" read as 5.28; 3: tall equations read line by line, loops caught
+# VERSION is the reading's: raising it reads every PDF again. The file's shape is FORMAT, which the
+# Boox app checks; give FORMAT a new name only when the shape changes in a way old readers can't take.
+FORMAT = "notes-ocr layout"
 DPI = 200
 LAYOUT_REPO, LAYOUT_FILE = "juliozhao/DocLayout-YOLO-DocStructBench", "doclayout_yolo_docstructbench_imgsz1024.pt"
 MATH_REPO = "OleehyO/TexTeller"
@@ -1085,7 +1088,7 @@ def read_pdf(pdf: Path, out: Path, cache: Path, pages: str | None, quiet: bool) 
     models_used = {"layout": f"DocLayout-YOLO DocStructBench imgsz1024 @{REVISIONS.get(LAYOUT_REPO, '?')[:8]}",
                    "math": f"TexTeller 1.0.2 @{REVISIONS.get(MATH_REPO, '?')[:8]}",
                    "ocr": "OCRia-nano-1 (pages without a text layer)", "dpi": DPI}
-    write_atomic(out, {"format": "notes-ocr layout", "version": VERSION, "pdf": pdf.name, "size": st.st_size,
+    write_atomic(out, {"format": FORMAT, "version": VERSION, "pdf": pdf.name, "size": st.st_size,
                        "mtime": st.st_mtime, "sha256": digest, "made": dt.datetime.now().isoformat(timespec="seconds"),
                        "models": models_used,
                        "box": "x0 y0 x1 y1 as fractions of the page as shown, origin top left",
