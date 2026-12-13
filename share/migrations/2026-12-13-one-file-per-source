@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Merge each source's three Norg files into one: its reading card (one-off, 2026-12-13).
+
+  one-file-per-source --dry-run [--show SLUG] [--out DIR]
+                      what would change; --show prints a source's merged card,
+                      --out writes every merged card under DIR to look at
+  one-file-per-source run the merge
+
+Before, a source read on the Boox had up to three files: the reading card
+(<community>/readings/), the Boox app's sheet (<community>/boox/<slug>.norg)
+and the ink sheet (<community>/boox/<slug>.ink.norg). After, the card is the
+one file: your sections as they are, then * From the Boox (made from the
+app's data, as notes-boox sync makes it from now on) and * From your ink (the
+ink sheet's text, until notes-ocr reads the ink again). A source with no card
+gets one from the template, listed under * Readings on its project's page;
+when nothing was written on it (an empty sheet), it gets none, and its empty
+sheet goes (notes-boox sync makes the card once there is something).
+
+The run:
+1. keeps a copy of every file it changes or deletes in
+   ~/.local/state/notes-file/merged-2026-12-13/ (their paths from ~/notes);
+2. has Syncthing ignore Norg next to the PDFs (notes-phone ignores), so the
+   Boox's sheets stop coming in and deleting them here isn't sent to it;
+3. writes each card, checks it, and only then deletes the sheet and the ink sheet.
+Nothing in .stversions is touched. It stops at the first card it can't check.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(REPO / "lib"))
+import boox  # noqa: E402
+import cards  # noqa: E402
+import notesys as ns  # noqa: E402
+
+BACKUP = ns.STATE / "merged-2026-12-13"
+REAL = Path.home() / "notes"
+SKIP = re.compile(r"^(\*+ (Highlights|Notes|Questions|p\. \d+.*|Before reading.*|After reading.*)"
+                  r"|-- p\. \d+.*|- \( \) not answered yet|- \(_\) the text does not answer this"
+                  r"|- \(x\) answered .*|@math|@end)$")
+
+
+def body(f: Path) -> str:
+    """Give a sheet's text without its meta block and its header paragraph.
+
+    Parameters
+    ----------
+    f : Path
+        A Boox sheet or an ink sheet.
+
+    Returns
+    -------
+    str
+        From its first top-level heading on.
+    """
+    lines = f.read_text().splitlines()
+    k = next((i for i, l in enumerate(lines) if re.match(r"^\* ", l)), len(lines))
+    return "\n".join(lines[k:]).rstrip() + "\n" if k < len(lines) else ""
+
+
+def core(line: str) -> str:
+    """Reduce a sheet line to its words, without the marks around them.
+
+    Parameters
+    ----------
+    line : str
+        A line.
+
+    Returns
+    -------
+    str
+        Its words, whitespace collapsed; empty for structure only.
+    """
+    s = line.strip()
+    if not s or SKIP.match(s):
+        return ""
+    s = re.sub(r"^\*+\s+", "", s)
+    s = re.sub(r"^-\s+(\(.\)\s+)?", "", s)
+    s = re.sub(r"^>\s+", "", s)
+    s = re.sub(r"\s+\((p\. \d+|before reading)\)$", "", s)
+    return " ".join(s.split())
+
+
+def missing(old: str, new: str) -> list[str]:
+    """List what an old sheet said that the new section doesn't.
+
+    Parameters
+    ----------
+    old, new : str
+        The old sheet's text and the new section's.
+
+    Returns
+    -------
+    list of str
+        Old lines whose words aren't in the new text.
+    """
+    flat = " ".join(new.split())
+    return [l.strip() for l in old.splitlines() if (c := core(l)) and c not in flat]
+
+
+def without_machine(text: str) -> str:
+    """Give a card's text without the sections programs write.
+
+    Parameters
+    ----------
+    text : str
+        The card.
+
+    Returns
+    -------
+    str
+        The rest, trailing blank lines dropped.
+    """
+    for h in cards.ORDER:
+        text = cards.put(text, h, [])
+    return text.rstrip() + "\n"
+
+
+def plan() -> list[dict]:
+    """Work out each source's merge.
+
+    Returns
+    -------
+    list of dict
+        Per source: ``src``, ``card`` (path), ``new_card`` (bool), ``sheet`` and
+        ``ink`` (old files or None), ``before`` and ``after`` (the card's text),
+        ``boox_missing`` and ``ink_missing`` (old lines not in the new sections).
+    """
+    out = []
+    srcs = {s.slug: s for s in boox.sources()}
+    for f in sorted(ns.NOTES.glob("*/boox/*.norg")):
+        if not f.name.endswith(".ink.norg") and f.stem not in srcs:
+            print(f"left alone: {ns.tilde(f)} (no source on the shelf or in the Boox's data)")
+    for s in srcs.values():
+        sheet = s.pdf.with_suffix(".norg")
+        ink = s.pdf.with_name(f"{s.slug}.ink.norg")
+        sheet, ink = (sheet if sheet.exists() else None), (ink if ink.exists() else None)
+        boox_text = cards.boox_text(s.data, s.pdf) if s.data else ""
+        if not boox_text.strip() and sheet:
+            boox_text = body(sheet)          # no data to make it from: the sheet's text as it is
+        ink_text = cards.ink_text(s.pdf)
+        if ink_text is None and ink:
+            ink_text = body(ink)
+        if not sheet and not ink and not boox_text.strip():
+            continue
+        card = boox.card_of(s)
+        empty = not boox_text.strip() and not (ink_text or "").strip()
+        if empty and card is None:            # opened, nothing written: no card to make
+            out.append(dict(src=s, card=None, new_card=False, sheet=sheet, ink=ink, before="", after="",
+                            boox_text="", ink_text="", boox_missing=[], ink_missing=[]))
+            continue
+        new_card = card is None
+        if new_card:
+            card = s.sheet
+            pdf = ns.tilde(ns.expand(s.original)) if s.original else ""
+            before = ns.fill("reading", title=s.title, community=s.community, pdf=pdf, citekey=card.stem)
+        else:
+            before = card.read_text()
+        after = cards.put(before, cards.BOOX, cards.block(cards.BOOX, boox_text))
+        after = cards.put(after, cards.INK, cards.block(cards.INK, ink_text or "", s.pdf.parent, card.parent))
+        out.append(dict(src=s, card=card, new_card=new_card, sheet=sheet, ink=ink, before=before, after=after,
+                        boox_text=boox_text, ink_text=ink_text or "",
+                        boox_missing=missing(body(sheet), boox_text) if sheet else [],
+                        ink_missing=missing(body(ink), ink_text or "") if ink else []))
+    return out
+
+
+def report(p: list[dict]) -> None:
+    """Print the plan, source by source."""
+    for m in p:
+        s = m["src"]
+        print(f"{s.community}: {s.title}")
+        if m["card"] is None:
+            print("  card   none: nothing was written on it on the Boox")
+        else:
+            print(f"  card   {ns.tilde(m['card'])}" + ("  (new, from the template)" if m["new_card"] else ""))
+        for k in ("sheet", "ink"):
+            if m[k]:
+                print(f"  {'delete':<6} {ns.tilde(m[k])}")
+        for k, label in (("boox_missing", "From the Boox"), ("ink_missing", "From your ink")):
+            for line in m[k]:
+                print(f"  ! not in * {label}: {line[:110]}")
+        if m["card"] and not m["new_card"] and without_machine(m["after"]) != without_machine(m["before"]):
+            print("  ! your sections would change: stop")
+    print()
+    print(f"{len(p)} sources: {sum(m['card'] is not None for m in p)} cards, {sum(m['new_card'] for m in p)} "
+          f"of them new; {sum(bool(m['sheet']) for m in p)} sheets and {sum(bool(m['ink']) for m in p)} ink "
+          f"sheets go ({sum(m['card'] is None for m in p)} sheets empty)")
+
+
+def backup(f: Path) -> None:
+    """Keep a copy of a file before it changes, under its path from ~/notes."""
+    if f.exists():
+        dest = BACKUP / f.relative_to(ns.NOTES)
+        if not dest.exists():          # the first copy is the one from before the merge
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, dest)
+
+
+def ignore_norg() -> None:
+    """Have Syncthing ignore Norg next to the PDFs; stops when it can't."""
+    if ns.NOTES.resolve() == REAL.resolve():
+        r = subprocess.run([str(REPO / "bin" / "notes-phone"), "ignores"])
+        if r.returncode:
+            sys.exit("notes-phone ignores failed: nothing merged")
+        return
+    phone = runpy.run_path(str(REPO / "bin" / "notes-phone"), run_name="notes_phone")   # a copy of ~/notes: the file only
+    (ns.NOTES / ".stignore").write_text(phone["STIGNORE"])
+
+
+def run(p: list[dict]) -> None:
+    """Merge, as the module says."""
+    for m in p:
+        if m["card"] and not m["new_card"] and without_machine(m["after"]) != without_machine(m["before"]):
+            sys.exit(f"{ns.tilde(m['card'])}: your sections would change; nothing merged")
+    BACKUP.mkdir(parents=True, exist_ok=True)
+    backup(ns.NOTES / ".stignore")
+    for m in p:
+        for f in (m["sheet"], m["ink"], m["card"], ns.NOTES / m["src"].community / "index.norg"):
+            if f:
+                backup(f)
+    ignore_norg()
+    for m in p:
+        s = m["src"]
+        if m["card"] is None:                 # an empty sheet: nothing to keep
+            for f in (m["sheet"], m["ink"]):
+                if f:
+                    f.unlink()
+            print(f"{ns.tilde(m['sheet'] or m['ink'])} deleted (empty)")
+            continue
+        card = boox.make_card(s, "for what you wrote on the Boox (its sheet merged in)") if m["new_card"] else m["card"]
+        mine = without_machine(card.read_text())
+        cards.write(card, cards.BOOX, cards.block(cards.BOOX, m["boox_text"]))
+        cards.write(card, cards.INK, cards.block(cards.INK, m["ink_text"], s.pdf.parent, card.parent))
+        text = card.read_text()
+        ok = without_machine(text) == mine and all(
+            cards.current(text, h) == cards.block(h, t, s.pdf.parent, card.parent)
+            for h, t in ((cards.BOOX, m["boox_text"]), (cards.INK, m["ink_text"])))
+        if not ok:
+            sys.exit(f"{ns.tilde(card)} isn't as planned: stopped; the earlier files are in {ns.tilde(BACKUP)}")
+        for f in (m["sheet"], m["ink"]):
+            if f:
+                f.unlink()
+        print(f"{ns.tilde(card)}" + (" (new)" if m["new_card"] else "") + " ← "
+              + ", ".join(f.name for f in (m["sheet"], m["ink"]) if f))
+    print(f"\nmerged {len(p)} sources; the files as they were are in {ns.tilde(BACKUP)}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--show", action="append", default=[], help="a source's slug or its card's name")
+    ap.add_argument("--out", type=Path)
+    a = ap.parse_args()
+    p = plan()
+    if not a.dry_run:
+        run(p)
+        return
+    report(p)
+    for want in a.show:
+        m = next((m for m in p if m["card"] and want in (m["src"].slug, m["card"].stem)), None)
+        print(f"\n===== {ns.tilde(m['card'])}\n{m['after']}" if m else f"\nno source {want!r}")
+    if a.out:
+        for m in [m for m in p if m["card"]]:
+            f = a.out / m["card"].relative_to(ns.NOTES)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(m["after"])
+        print(f"\nmerged cards written under {a.out}")
+
+
+if __name__ == "__main__":
+    os.umask(0o022)
+    main()

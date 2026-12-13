@@ -4,7 +4,8 @@
   notes-ocr                          what has been read, what is waiting
   notes-ocr setup                    install it (PyTorch and the models, ~3 GB) in
                                      ~/.local/share/notes-ocr; run again to repair it
-  notes-ocr all                      read every shelf PDF without a current layout
+  notes-ocr all                      bring the reading cards up to date (notes-boox sync), then
+                                     read every shelf PDF without a current layout and new ink
                                      (what the background service runs)
   notes-ocr run PDF|SLUG [--force] [--pages A-B]
                                      read one now, in the foreground
@@ -35,10 +36,10 @@ reads the PDF.
 Your handwriting is read too, from the Boox's one-way ink backup
 (~/.local/share/boox-ink): what you wrote (TrOCR, maths with TexTeller), and
 what you circled, underlined or pointed at with an arrow, matched with the
-page's layout (lib/inkread.py). It goes to <project>/boox/<slug>.ink.norg, the
-laptop's companion to the Boox's sheet; pictures of what you circled (the
-printed part only) go to <project>/media/. The same runs read it again when
-the ink changes.
+page's layout (lib/inkread.py). It goes to the * From your ink section of the
+source's reading card (kept in <project>/boox/<slug>.ink.json too, for folio and
+the Boox); pictures of what you circled (the printed part only) go to
+<project>/media/. The same runs read it again when the ink changes.
 """
 from __future__ import annotations
 
@@ -401,6 +402,8 @@ def all_pdfs(quiet: bool) -> None:
     quiet : bool
         Leave out page-by-page progress.
     """
+    for src, card, part, what in boox.sync_cards():   # cheap: what the Boox wrote, into the cards
+        print(f"{what}: {'its card' if part == 'card' else '* ' + part} in {ns.tilde(card)} ({src.title})")
     if not ready():
         print("notes-ocr isn't set up (notes-ocr setup); nothing read")
         return
@@ -439,8 +442,8 @@ def ink_of(row: dict[str, str]) -> Path:
     return INK_HOME / row["community"] / boox.slug_of(row["shelf"])
 
 
-def ink_sheet_of(row: dict[str, str]) -> Path:
-    """Give where a shelf source's ink sheet goes.
+def ink_json_of(row: dict[str, str]) -> Path:
+    """Give where what was read from a shelf source's ink is kept.
 
     Parameters
     ----------
@@ -450,9 +453,10 @@ def ink_sheet_of(row: dict[str, str]) -> Path:
     Returns
     -------
     Path
-        ``<project>/boox/<slug>.ink.norg``, next to the Boox's sheet.
+        ``<project>/boox/<slug>.ink.json``, next to the PDF; its ``norg`` is the
+        card's ``* From your ink``, its ``ink`` the ink it was read from.
     """
-    return (ns.NOTES / row["shelf"]).with_suffix(".ink.norg")
+    return (ns.NOTES / row["shelf"]).with_suffix(".ink.json")
 
 
 def ink_state(row: dict[str, str]) -> tuple[str, str]:
@@ -471,11 +475,14 @@ def ink_state(row: dict[str, str]) -> tuple[str, str]:
     ink = ink_of(row)
     if not ink.is_dir() or not any(f.is_file() for f in ink.iterdir()):
         return "none", ""
-    out = ink_sheet_of(row)
-    meta = ns.read_meta(out) if out.exists() else {}
-    if meta.get("ink") != inkread.signature_of(ink):
+    out = ink_json_of(row)
+    try:
+        read = json.loads(out.read_text())
+    except (OSError, ValueError):
+        read = {}
+    if read.get("ink") != inkread.signature_of(ink):
         return "todo", "ink not read yet" if not out.exists() else "new ink since"
-    n = sum(1 for l in out.read_text().splitlines() if l.startswith("* "))
+    n = len(read.get("entries") or [])
     return "done", f"ink read: {n} place{'s' * (n != 1)}"
 
 
@@ -490,13 +497,17 @@ def read_ink(row: dict[str, str]) -> bool:
     Returns
     -------
     bool
-        True when its ink sheet was written.
+        True when it was read; then its card's ``* From your ink`` is written.
     """
     pdf = ns.NOTES / row["shelf"]
     print(f"{row['community']}: {row['title']} (ink)", flush=True)
-    r = subprocess.run([str(PY), "-I", str(INK_WORKER), str(pdf), str(ink_of(row)), str(ink_sheet_of(row)),
+    r = subprocess.run([str(PY), "-I", str(INK_WORKER), str(pdf), str(ink_of(row)),
                         "--media", str(ns.NOTES / row["community"] / "media")], env=env())
-    return r.returncode == 0
+    if r.returncode:
+        return False
+    for _, card, part, what in boox.sync_cards(boox.slug_of(row["shelf"])):
+        print(f"  {what}: {'its card' if part == 'card' else '* ' + part} in {ns.tilde(card)}")
+    return True
 
 
 def ink(arg: str | None, force: bool) -> None:

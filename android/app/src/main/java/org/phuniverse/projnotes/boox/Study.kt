@@ -183,8 +183,12 @@ object Study {
     const val DIR = "_boox"
     /** A source's data (JSON, for the app), next to its PDF; synced to the laptop. */
     fun dataPath(e: ShelfEntry) = "${e.box}/${e.slug}.json"
-    /** A source's sheet (Norg, text only), next to its PDF; synced to the laptop. */
-    fun sheetPath(e: ShelfEntry) = "${e.box}/${e.slug}.norg"
+    /**
+     * Where the app wrote a source's sheet (Norg) until 2026-12-13. The laptop now writes what
+     * the Boox holds into the source's reading card itself (projnotes lib/cards.py, a port of the
+     * sheet this app wrote) and no longer takes these in; [migrate] deletes them.
+     */
+    private fun oldSheetPath(box: String, slug: String) = "$box/$slug.norg"
     /**
      * A source's handwriting (strokes per page, pen pages, passage pictures):
      * `_ink/<project>/<slug>`. `_ink` is a Syncthing folder of its own, sent one way to a
@@ -263,7 +267,8 @@ object Study {
      * Then: ink that sat next to the PDFs for a while (`<project>/boox/ink/<slug>`) moves to
      * `_ink` too. The picture paths in the data are rewritten, the emptied folders go.
      * Pictures are copied first and the old ones deleted only once the data points at the
-     * copies. Returns how many sources moved.
+     * copies. Last, the sheets the app wrote next to the PDFs until 2026-12-13 go (the laptop
+     * keeps that text in the reading cards). Returns how many sources moved.
      */
     fun migrate(tree: Tree): Int {
         val shelf = Shelf.load(tree).associateBy { it.slug }
@@ -283,7 +288,7 @@ object Study {
             tree.writeText(dataPath(e), fixed.toString(1))
             tree.delete(f.path)
             tree.delete("$DIR/sources/$slug.norg")
-            save(tree, load(tree, e))                 // its sheet, rewritten in the new place (text only)
+            save(tree, load(tree, e))
             copied.forEach { tree.delete(it) }
             removeIfEmpty(tree, "$DIR/ink/$slug")
             moved++
@@ -308,6 +313,9 @@ object Study {
             removeIfEmpty(tree, inkRoot)
         }
         boxCache = null
+        for (box in boxes(tree)) for (f in tree.list(box))
+            if (!f.isDir && f.name.endsWith(".norg") && tree.exists("$box/${f.name.removeSuffix(".norg")}.json"))
+                runCatching { tree.delete(oldSheetPath(box, f.name.removeSuffix(".norg"))) }
         return moved
     }
 
@@ -388,10 +396,9 @@ object Study {
         return true
     }
 
-    /** Save a source: its data (JSON, for the app) and its sheet (Norg, for you and the laptop). */
+    /** Save a source: its data (JSON, for the app and the laptop, which writes the text into its reading card). */
     fun save(tree: Tree, s: Source) {
         tree.writeText(dataPath(s.entry), dataJson(s).toString(1))
-        tree.writeText(sheetPath(s.entry), sheet(s, Layout.load(tree, s.entry)))
     }
 
     /** A source's data file, as JSON. */
@@ -405,186 +412,6 @@ object Study {
             .put("before", s.before?.json()).put("after", s.after?.json()).put("beforeSkipped", s.beforeSkipped)
             .put("toc", JSONArray(s.toc.map { JSONArray(listOf(it.first, it.second, it.third)) }))
             .apply { if (s.laptopTaken.isNotEmpty()) put("laptopTaken", JSONArray(s.laptopTaken.toList())) }
-    }
-
-    /**
-     * Sheets written before their PDF's layout arrived (or before it changed) are written
-     * again, so older marks get their block links too. Only sources with data.
-     */
-    fun refreshSheets(tree: Tree): Int {
-        var n = 0
-        for (e in Shelf.load(tree)) {
-            val lm = tree.modified(Layout.path(e))
-            if (lm == 0L || !tree.exists(dataPath(e)) || lm <= tree.modified(sheetPath(e))) continue
-            runCatching { tree.writeText(sheetPath(e), sheet(load(tree, e), Layout.load(tree, e))) }
-                .onSuccess { n++ }.onFailure { android.util.Log.w("BooxSheet", "could not rewrite ${e.slug}", it) }
-        }
-        return n
-    }
-
-    /** Handwriting stays on the Boox: the sheet says where it is instead of showing it. */
-    private const val HANDWRITTEN = "(handwritten, on the Boox)"
-
-    /** The sheet: notes and questions in page order, as Norg the laptop can search and open. */
-    fun sheet(s: Source, layout: Layout? = null): String {
-        val b = StringBuilder()
-        val created = s.items.minOfOrNull { it.created }?.take(10) ?: today()
-        b.append("@document.meta\ntitle: ").append(s.entry.title).append(" (sheet)\ntype: reading-notes\nauthor: me\n")
-            .append("community: ").append(s.entry.community).append("\nsource: ").append(s.entry.original)
-            .append("\nreading: ").append(s.entry.card).append("\nwritten-on: boox\ncreated: ").append(created)
-            .append("\nupdated: ").append(today()).append("\n@end\n\n")
-            .append("Written by the Boox app from what you write while reading. The Boox owns this file:\n")
-            .append("edits made here are overwritten. Handwriting stays on the Boox; this sheet has the text.\n\n")
-        fun content(c: Content, ind: String) {
-            if (c.text.isNotBlank()) styled(c).forEach { b.append(ind).append(it).append('\n') }
-            else if (c.ink.isNotBlank()) b.append(ind).append(HANDWRITTEN).append('\n')
-        }
-        fun passage(it: Item, ind: String) {
-            if (it.passage.isNotBlank()) b.append(ind).append("> ").append(it.passage.replace('\n', ' ').trim()).append('\n')
-            else if (it.passageImg.isNotBlank()) b.append(ind).append("(a passage marked on the page; its picture is on the Boox)\n")
-        }
-        fun reflection(title: String, r: Reflection?, prompts: Map<String, String>) {
-            if (r == null) return
-            b.append("* ").append(title).append(" (").append(r.written).append(")\n")
-            for ((k, label) in prompts) r.parts[k]?.takeIf { !it.isEmpty }?.let { c ->
-                b.append("  ** ").append(label).append('\n')
-                content(c, "     ")
-            }
-            b.append('\n')
-        }
-        if (layout != null) { sheetByPassage(s, layout, b, ::content, ::reflection); return b.toString() }
-        reflection("Before reading", s.before, Reflection.BEFORE)
-        reflection("After reading", s.after, Reflection.AFTER)
-        val hs = s.highlights.sortedWith(compareBy({ it.page }, { it.rects.firstOrNull()?.top ?: 0f }))
-        if (hs.isNotEmpty()) {
-            b.append("* Highlights\n")
-            for (h in hs) b.append("  > ").append(h.text.replace('\n', ' ').trim()).append("\n  -- p. ").append(h.page + 1).append("\n\n")
-        }
-        val notes = s.notes.sortedWith(compareBy({ it.page }, { it.created }))
-        if (notes.isNotEmpty()) {
-            b.append("* Notes\n")
-            for (n in notes) {
-                b.append("  ** p. ").append(n.page + 1).append('\n')
-                content(n.body, "     ")
-                passage(n, "     ")
-            }
-            b.append('\n')
-        }
-        val qs = s.questions.sortedWith(compareBy({ it.page }, { it.created }))
-        if (qs.isNotEmpty()) {
-            b.append("* Questions\n")
-            for (q in qs) {
-                val lines = if (q.body.text.isBlank()) listOf(HANDWRITTEN) else styled(q.body)
-                b.append("  ** ").append(lines.first()).append(if (q.origin == "before") " (before reading)\n" else " (p. ${q.page + 1})\n")
-                lines.drop(1).forEach { b.append("     ").append(it).append('\n') }
-                passage(q, "     ")
-                when (q.status) {
-                    "open" -> b.append("     - ( ) not answered yet\n")
-                    "nothere" -> b.append("     - (_) the text does not answer this\n")
-                    else -> { b.append("     - (x) answered ").append(q.answered).append('\n'); q.answer?.let { content(it, "       ") } }
-                }
-            }
-        }
-        return b.toString()
-    }
-
-    private fun oneLine(t: String) = t.replace(Regex("""\s+"""), " ").trim()
-
-    /**
-     * A text's lines for the sheet: recognized ones in Norg italic (`/…/`), as the laptop's
-     * folio shows them, unless the text has a slash of its own; typed ones plain.
-     */
-    private fun styled(c: Content): List<String> {
-        val lines = c.text.trim().lines().map { it.trim() }
-        return if (c.recognized && c.text.none { it == '/' }) lines.map { if (it.isEmpty()) it else "/$it/" } else lines
-    }
-
-    /**
-     * The sheet when the PDF has a layout: one heading per marked passage, its words (or the
-     * equation's LaTeX), a link to its block, then what was written on it.
-     *
-     *     * p. 38 · 1.2 Stability and complexity        (the nearest title above the passage)
-     *       > quoted text
-     *       -- p. 38 · block 4                          (`gp` in Neovim opens the PDF there)
-     *       - (?) open question
-     *       - (x) answered question
-     *         answer
-     *       - note
-     *     * p. 64 · equation (3.12)
-     *       @math
-     *       \sigma \sqrt{nC} < 1
-     *       @end
-     *       -- p. 64 · eq. (3.12)
-     *
-     * Blocks are worked out here from each mark's position, so marks made before the layout
-     * arrived get links too.
-     */
-    private fun sheetByPassage(s: Source, lay: Layout, b: StringBuilder, content: (Content, String) -> Unit,
-                               reflection: (String, Reflection?, Map<String, String>) -> Unit) {
-        fun item(it: Item, ind: String = "  ") {
-            val lines = if (it.body.text.isNotBlank()) styled(it.body)
-                else listOf(if (it.body.ink.isNotBlank()) HANDWRITTEN else "")
-            val mark = if (!it.isQuestion) "" else when (it.status) { "open" -> "(?) "; "nothere" -> "(_) "; else -> "(x) " }
-            b.append(ind).append("- ").append(mark).append(lines.first()).append('\n')
-            lines.drop(1).forEach { l -> b.append(ind).append("  ").append(l).append('\n') }
-            if (it.isQuestion && it.status == "nothere") b.append(ind).append("  the text does not answer this\n")
-            it.answer?.let { a -> content(a, "$ind  ") }
-        }
-        // Before reading: its parts, then the questions asked before reading
-        val beforeQs = s.questions.filter { it.origin == "before" }.sortedBy { it.created }
-        if (s.before != null || beforeQs.isNotEmpty()) {
-            if (s.before != null) {
-                reflection("Before reading", s.before, Reflection.BEFORE)
-                if (beforeQs.isNotEmpty()) {
-                    b.setLength(b.length - 1)              // its closing blank line: the questions follow
-                    b.append("  ** Questions you expected it to answer\n")
-                    beforeQs.forEach { item(it, "     ") }
-                    b.append('\n')
-                }
-            } else {
-                b.append("* Before reading\n")
-                beforeQs.forEach { item(it) }
-                b.append('\n')
-            }
-        }
-        reflection("After reading", s.after, Reflection.AFTER)
-        // the marked passages: highlights with what was written on them, then marks of their own
-        class Unit(val page: Int, val rect: RectF?, val h: Highlight?, val items: List<Item>, val passage: String, val picture: Boolean)
-        val units = ArrayList<Unit>()
-        val used = HashSet<String>()
-        for (h in s.highlights) {
-            val its = s.on(h).filter { it.origin != "before" }
-            used += its.map { it.id }
-            units.add(Unit(h.page, h.bounds(), h, its, h.text, false))
-        }
-        for (it in s.items) if (it.id !in used && it.origin != "before")
-            units.add(Unit(it.page, it.rect, null, listOf(it), it.passage, it.passageImg.isNotBlank()))
-        units.sortWith(compareBy({ it.page }, { it.rect?.top ?: 2f }))
-        for (u in units) {
-            val n = u.page + 1
-            val blk = u.rect?.let { lay.blockFor(u.page, it) }
-            val eq = u.h?.takeIf { it.isEquation }?.let { h -> lay.page(u.page)?.blocks?.firstOrNull { it.k == h.block && it.isEquation } }
-                ?: blk?.takeIf { it.isEquation }
-            val latex = eq?.latex?.ifBlank { null } ?: u.h?.latex?.ifBlank { null }
-            if (eq != null && latex != null) {
-                val number = eq.number.ifBlank { u.h?.number.orEmpty() }
-                b.append("* p. ").append(n).append(" · equation").append(if (number.isNotBlank()) " ($number)" else "").append('\n')
-                b.append("  @math\n")
-                latex.lines().forEach { l -> b.append("  ").append(l).append('\n') }
-                b.append("  @end\n")
-                b.append("  -- p. ").append(n).append(" · ").append(if (number.isNotBlank()) "eq. ($number)" else "block ${eq.k}").append('\n')
-            } else {
-                val title = lay.titleBefore(u.page, u.rect?.top ?: 1f)?.let { oneLine(it) }?.takeIf { it.isNotEmpty() }
-                b.append("* p. ").append(n).append(title?.let { " · $it" } ?: "").append('\n')
-                when {
-                    u.passage.isNotBlank() -> b.append("  > ").append(oneLine(u.passage)).append('\n')
-                    u.picture -> b.append("  (a passage marked on the page; its picture is on the Boox)\n")
-                }
-                b.append("  -- p. ").append(n).append(blk?.let { " · block ${it.k}" } ?: "").append('\n')
-            }
-            u.items.sortedBy { it.created }.forEach { item(it) }
-            b.append('\n')
-        }
     }
 
     // ------------------------------------------------------------------ app state

@@ -7,8 +7,8 @@ model2vec, rapidfuzz, numpy; no PyTorch), started by ``notes-search``::
     python -I notesearch.py serve               answer queries on a socket (systemd starts it)
     python -I notesearch.py query [--json] [-n N] [--in COMMUNITY] [--kind KIND] WORDS...
 
-What is searched: every corpus file (lib/corpus.py: notes in ~/notes, Boox
-sheets included, course notes and books in ~/Master, ~/Work and ~/code, one
+What is searched: every corpus file (lib/corpus.py: notes in ~/notes, reading
+cards included, course notes and books in ~/Master, ~/Work and ~/code, one
 file of each source/output pair, copies left out), text files section by
 section, notebooks by their Markdown cells, PDFs page by page (pdftotext). A
 PDF on the Boox shelf that notes-ocr has read is searched through its layout

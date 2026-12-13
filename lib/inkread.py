@@ -4,7 +4,7 @@ Runs in notes-ocr's environment (it needs TrOCR, TexTeller, OCRia and the
 page's layout), started by ``notes-ocr`` for each shelf source whose ink
 changed::
 
-    python -I inkread.py SHELF_PDF INK_DIR OUT.ink.norg [--media DIR]
+    python -I inkread.py SHELF_PDF INK_DIR [--media DIR]
 
 The ink comes from the Boox's one-way backup (``~/.local/share/boox-ink/
 <project>/<slug>/``): ``p<N>.json`` holds the strokes drawn on page N in
@@ -31,16 +31,17 @@ Page writing is taken apart stroke by stroke:
   pieces, which slow writing leaves more than 3 s apart, are joined; and its
   lines are split where the pen goes back to start a new one.
 
-What it read goes to OUT, next to the Boox's sheet (which stays the Boox's),
-in the same format: a heading per place, the text or the mark, and the
-``-- p. N · block K`` link. A circled region's printed part is saved as an
-image in DIR, so the sheet shows what you circled; handwriting is never
-saved there.
+What it read goes to ``<slug>.ink.json`` next to the PDF: positions and the
+Boox item each reading belongs to, for programs (folio, the Boox app), and
+``norg``, the text of the ``* From your ink`` section of the source's reading
+card, which notes-ocr copies there (lib/cards.py): a heading per place, the
+text or the mark, and the ``-- p. N · block K`` link. A circled region's
+printed part is saved as an image in DIR, so the card shows what you circled;
+handwriting is never saved there.
 """
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import itertools
 import json
 import math
@@ -967,16 +968,14 @@ def pen_entries(data: dict, ink: Path, readers: Readers) -> tuple[list[dict], li
 
 # ---------------------------------------------------------------- the sheet
 
-def sheet(title: str, slug: str, community: str, source: str, signature: str, before: list[str],
-          entries: list[dict], layout: dict, media_rel: str) -> str:
-    """Write the ink sheet (Norg), in the Boox sheet's format.
+def section(before: list[str], entries: list[dict], layout: dict, media_rel: str) -> str:
+    """Write what was read as Norg, in the Boox sheet's format (top-level headings).
+
+    It becomes the ``* From your ink`` section of the source's reading card,
+    each heading one level down there.
 
     Parameters
     ----------
-    title, slug, community, source : str
-        The source.
-    signature : str
-        What the ink was when it was read (to know when to read it again).
     before : list of str
         The Before page's lines.
     entries : list of dict
@@ -984,21 +983,14 @@ def sheet(title: str, slug: str, community: str, source: str, signature: str, be
     layout : dict
         The source's layout (to link blocks to rects of pen notes).
     media_rel : str
-        The pictures' folder, relative to the sheet.
+        The pictures' folder, relative to the PDF's folder.
 
     Returns
     -------
     str
-        The sheet.
+        The text, empty when nothing was read.
     """
-    today = dt.date.today().isoformat()
-    out = ["@document.meta", f"title: {title} (your ink)", "type: reading-notes", "author: me",
-           f"community: {community}", f"source: {source}", f"sheet: {community}/boox/{slug}.norg",
-           "written-on: laptop (notes-ocr, from the Boox's ink backup)", f"ink: {signature}",
-           f"created: {today}", f"updated: {today}", "@end", "",
-           "Read on the laptop from your handwriting on the Boox: words with TrOCR, maths with TexTeller,",
-           "and what you circled, underlined or pointed at on the page. What it read can be wrong, so",
-           "every entry says where the ink is. Made again whenever the ink changes: edits here are lost.", ""]
+    out: list[str] = []
     if before:
         out += ["* Before reading"] + [f"  - {b}" for b in before] + [""]
     for e in entries:
@@ -1015,7 +1007,7 @@ def sheet(title: str, slug: str, community: str, source: str, signature: str, be
         out += [f"  - {i}" for i in e["items"]]
         out.append(f"  -- p. {e['page']}" + (f" · block {block}" if block else ""))
         out.append("")
-    return "\n".join(out).rstrip() + "\n"
+    return "\n".join(out).rstrip() + "\n" if out else ""
 
 
 def signature_of(ink: Path) -> str:
@@ -1039,18 +1031,16 @@ def signature_of(ink: Path) -> str:
     return h.hexdigest()[:16]
 
 
-def read_source(pdf: Path, ink: Path, out: Path, media: Path | None) -> int:
-    """Read all the ink of one source and write its ink sheet.
+def read_source(pdf: Path, ink: Path, media: Path | None) -> int:
+    """Read all the ink of one source and write ``<slug>.ink.json`` next to its PDF.
 
     Parameters
     ----------
     pdf : Path
-        The shelf copy (``<project>/boox/<slug>.pdf``); its data, sheet and
-        layout are next to it.
+        The shelf copy (``<project>/boox/<slug>.pdf``); its data and layout
+        are next to it.
     ink : Path
         Its folder in the ink backup.
-    out : Path
-        The ink sheet to write.
     media : Path or None
         Where pictures of circled parts go.
 
@@ -1060,7 +1050,7 @@ def read_source(pdf: Path, ink: Path, out: Path, media: Path | None) -> int:
         How many entries were written.
     """
     import pypdfium2 as pdfium
-    slug, community = pdf.stem, pdf.parent.parent.name
+    slug = pdf.stem
     data_f, layout_f = pdf.with_suffix(".json"), pdf.with_suffix(".layout.json")
     data = json.loads(data_f.read_text()) if data_f.exists() else {}
     layout = json.loads(layout_f.read_text()) if layout_f.exists() else {}
@@ -1080,14 +1070,13 @@ def read_source(pdf: Path, ink: Path, out: Path, media: Path | None) -> int:
     pens, before, data_before = pen_entries(data, ink, readers)
     entries += pens
     doc.close()
-    rel = os.path.relpath(media, out.parent) if media else ""
-    pdflayout.write_atomic_text(out, sheet(data.get("title") or slug, slug, community, data.get("original", ""),
-                                           signature_of(ink), before, entries, layout, rel))
-    # The same, for programs (folio): positions, the Boox item each reading belongs to, the ink's picture.
+    rel = os.path.relpath(media, pdf.parent) if media else ""
+    text = section(before, entries, layout, rel)    # the card's * From your ink (notes-ocr puts it there)
+    # For programs (folio): positions, the Boox item each reading belongs to, the ink's picture.
     def plain(read):
         return [dict(kind=k, text=c.removesuffix(" (unsure)"), unsure=c.endswith(" (unsure)")) for k, c in read]
-    pdflayout.write_atomic_text(out.with_suffix("").with_suffix(".ink.json"), json.dumps(dict(
-        version=VERSION, slug=slug, ink=signature_of(ink),
+    pdflayout.write_atomic_text(pdf.with_suffix(".ink.json"), json.dumps(dict(
+        version=VERSION, slug=slug, ink=signature_of(ink), norg=text,
         before=[dict(b, read=plain(b["read"])) for b in data_before],
         entries=[dict(kind=e.get("kind", ""), page=e["page"], block=e["block"], heading=e["heading"],
                       box=[round(v, 4) for v in e.get("box", [])], read=plain(e.get("read", [])),
@@ -1103,13 +1092,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("pdf")
     ap.add_argument("ink")
-    ap.add_argument("out")
     ap.add_argument("--media")
     a = ap.parse_args()
     import torch
     torch.set_num_threads(int(os.environ.get("NOTES_OCR_THREADS") or 4))
-    n = read_source(Path(a.pdf), Path(a.ink), Path(a.out), Path(a.media) if a.media else None)
-    log(f"  {n} entries → {a.out}")
+    n = read_source(Path(a.pdf), Path(a.ink), Path(a.media) if a.media else None)
+    log(f"  {n} entries → {Path(a.pdf).with_suffix('.ink.json')}")
 
 
 if __name__ == "__main__":

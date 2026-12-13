@@ -16,7 +16,7 @@
 Words are matched with BM25 (word forms and accents folded, headings count
 double, a misspelt word also matches the closest words the notes have), and
 meaning with static word vectors (potion-retrieval-32M, model2vec); both
-rankings are fused. It searches the corpus (notes, Boox sheets, course notes,
+rankings are fused. It searches the corpus (notes, reading cards, course notes,
 books, reading PDFs; of a .qmd and its .tex or PDF only the source, copies
 left out), and shelf PDFs through their notes-ocr layout. Your chapters and
 reports are found in their source and shown in the PDF you read them in, at

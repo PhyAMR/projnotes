@@ -5,6 +5,9 @@
   notes-boox questions [WHICH]     open questions (WHICH: a community or a source slug)
   notes-boox questions --all       every question, with its state and next review
   notes-boox check                 what doesn't match between the Boox's data and the laptop
+  notes-boox sync [SLUG] [--dry-run] [--quiet]
+                                   write what the Boox holds into each source's reading card
+                                   (its * From the Boox section; makes the card when there is none)
   notes-boox --json                all of it as one JSON object (the folio app reads it)
   notes-boox source SLUG           one source, merged in reading order, as JSON (folio's Reading page)
   notes-boox ask SLUG TEXT [--page N | --highlight ID] [--note]
@@ -14,11 +17,14 @@
   notes-boox note SLUG TEXT --title T [--tags a,b] [--page N] [--quote Q]
                                    a note of your own from the source, in its project
 
-The Boox app writes its notes next to each shelved PDF (~/notes/<project>/boox/),
+The Boox app writes its data next to each shelved PDF (~/notes/<project>/boox/),
 _boox/review.tsv and inbox/phone, and nothing on the laptop writes them (so
-Syncthing never sees two writers). What you write on the laptop goes in laptop
-files: answers in the reading card (made from the template when there is none),
-notes of your own in the project. Questions and answers also go in
+Syncthing never sees two writers). Each source has one Norg file, its reading
+card (<project>/readings/), which only the laptop writes: your sections, and at
+its end * From the Boox (made here from the app's data; `sync`, which the views
+below and notes-ocr's 15-minute run do first) and * From your ink (notes-ocr).
+What you write on the laptop goes in laptop files: answers in the reading card
+(made from the template when there is none), notes of your own in the project. Questions and answers also go in
 _boox/laptop.json, which the Boox app takes in (a laptop answer starts the
 question's reviews there). TEXT "-" reads standard input. Questions are the
 text the Boox's recognizer read; handwriting stays on the Boox, so the few
@@ -100,7 +106,7 @@ def status() -> None:
         print(f"  {x.community:<10} {x.title[:56]}{flag}")
         print(f"  {'':<10} {D}{' · '.join(bits)}{X}")
         if x.sheet.exists():
-            print(f"  {'':<10} {D}{ns.tilde(x.sheet)}{X}")
+            print(f"  {'':<10} {D}{ns.tilde(x.sheet)}{X}")   # its reading card
     print()
     print(f"{B}Questions{X}  {len(s.open)} open · {s.answered} answered · {s.known} known")
     if s.due:
@@ -182,12 +188,11 @@ def as_json() -> None:
             d.update(next_review=plan.due, known=plan.known)
         return d
 
-    out = dict(
+    out = dict(   # sheet and card: the source's one note (ink, once the ink sheet, is empty)
         sources=[dict(slug=x.slug, title=x.title, community=x.community, on_shelf=x.on_shelf, pages=x.pages,
                       last_page=x.last_page, visited=x.visited, highlights=x.highlights, before=x.before,
                       after=x.after, synced=x.synced, sheet=str(x.sheet) if x.sheet.exists() else "",
-                      pdf=pdf_of(x), card=str(ns.NOTES / x.card) if x.card else "",
-                      ink=str(ink) if (ink := ns.NOTES / x.community / "boox" / f"{x.slug}.ink.norg").exists() else "",
+                      pdf=pdf_of(x), card=str(x.sheet) if x.sheet.exists() else "", ink="",
                       items=[item(x, q) for q in sorted(x.items, key=lambda i: (i.page, i.created))])
                  for x in sorted(s.sources, key=lambda x: (-x.synced, x.title))],
         open=len(s.open), due=len(s.due), answered=s.answered, known=s.known, next_due=s.next_due,
@@ -197,12 +202,48 @@ def as_json() -> None:
     print(json.dumps(out, ensure_ascii=False))
 
 
+def sync(slug: str | None, dry: bool, quiet: bool) -> None:
+    """Write what the Boox holds into the reading cards, and say what changed.
+
+    Parameters
+    ----------
+    slug : str or None
+        Only this source.
+    dry : bool
+        Say what would change, change nothing.
+    quiet : bool
+        Print only what changed (nothing when nothing did).
+    """
+    done = boox.sync_cards(slug, dry)
+    for src, card, part, what in done:
+        where = "its card" if part == "card" else f"* {part}"
+        print(f"{'would be ' if dry else ''}{what}: {where} in {ns.tilde(card)}  {D}({src.title}){X}")
+    if not done and not quiet:
+        print("the reading cards say what the Boox holds")
+
+
+def quiet_sync(slug: str | None = None) -> None:
+    """Bring the cards up to date before a view, without a word (a failure never stops the view).
+
+    Parameters
+    ----------
+    slug : str, optional
+        Only this source.
+    """
+    try:
+        boox.sync_cards(slug)
+    except Exception as e:  # noqa: BLE001  (a view still shows; the 15-minute run reports it)
+        print(f"notes-boox sync: {e}", file=sys.stderr)
+
+
 def main() -> None:
     """Parse the command line and run the command."""
     if sys.argv[1:] == ["--json"]:
+        quiet_sync()
         as_json()
         return
     if len(sys.argv) == 3 and sys.argv[1] == "source":
+        quiet_sync(sys.argv[2])
         print(json.dumps(boox.source_view(sys.argv[2]), ensure_ascii=False))
         return
     ap = argparse.ArgumentParser(prog="notes-boox", description=__doc__.splitlines()[0])
@@ -212,6 +253,10 @@ def main() -> None:
     q.add_argument("--all", action="store_true")
     sub.add_parser("check")
     sub.add_parser("status")
+    y = sub.add_parser("sync")
+    y.add_argument("slug", nargs="?")
+    y.add_argument("--dry-run", action="store_true")
+    y.add_argument("--quiet", action="store_true")
     k = sub.add_parser("ask")
     k.add_argument("slug")
     k.add_argument("text")
@@ -247,7 +292,10 @@ def main() -> None:
         questions(args.which, args.all)
     elif args.cmd == "check":
         check()
+    elif args.cmd == "sync":
+        sync(args.slug, args.dry_run, args.quiet)
     else:
+        quiet_sync()
         status()
 
 

@@ -10,8 +10,8 @@
 
 Each community line shows when it was last touched, its open questions, open tasks
 in `* Next`, questions still open on the Boox, and readings still without a
-synthesis (with a link to the Boox's After page when there is one). "On the Boox"
-lists reviews due and the sources being read there, linking their sheets. The file
+synthesis (saying when the card holds the Boox's After page). "On the Boox"
+lists reviews due and the sources being read there, linking their reading cards. The file
 is rebuilt by notes-file after every filing and by `<leader>ni` in Neovim; don't
 edit it.
 """
@@ -129,13 +129,13 @@ def community_line(h: ns.Community, on_boox: "boox.Summary") -> list[str]:
         line = f"     - no synthesis yet: {{:{h.slug}/readings/{c.stem}:}}[{ns.read_meta(c).get('title', c.stem)}]"
         s = after.get(str(c.relative_to(ns.NOTES)))
         if s:  # the After page (claim, method, what I don't get) is the synthesis's first draft
-            line += f" · After page on the Boox: {{:{link(s)}:}}[sheet]"
+            line += " · its After page is in it, from the Boox"
         out.append(line)
     return out
 
 
 def link(s: "boox.Source") -> str:
-    """Give a Norg link target for a source's sheet, from the home page.
+    """Give a Norg link target for a source's one note (its reading card), from the home page.
 
     Parameters
     ----------
@@ -145,7 +145,7 @@ def link(s: "boox.Source") -> str:
     Returns
     -------
     str
-        The sheet's path from ~/notes without ``.norg``, e.g. ``pmls/boox/may``.
+        The card's path from ~/notes without ``.norg``, e.g. ``pmls/readings/may``.
     """
     return str(s.sheet.relative_to(ns.NOTES).with_suffix(""))
 
@@ -176,7 +176,8 @@ def boox_section(s: "boox.Summary") -> list[str]:
             bits.append(f"{len(x.open)} open")
         if x.after:
             bits.append("finished: After page written")
-        lines.append(f"  - {{:{link(x)}:}}[{x.title}] ({', '.join(bits)})")
+        name = f"{{:{link(x)}:}}[{x.title}]" if x.sheet.exists() else x.title   # a card once something is written
+        lines.append(f"  - {name} ({', '.join(bits)})")
     return lines + [""]
 
 

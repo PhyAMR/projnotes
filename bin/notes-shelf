@@ -9,8 +9,9 @@
 
 The Boox gets PDFs only, and the sources live in ~/Master and ~/code, so a
 shelved PDF is copied to ~/notes/<community>/boox/<title-slug>.pdf. What you
-write on it on the Boox lands next to it: <slug>.norg (the sheet, text only) and
-<slug>.json (the app's data); your handwriting stays on the Boox. On btrfs the
+write on it on the Boox lands next to it as <slug>.json (the app's data), and
+in the source's reading card as text (notes-boox sync); your handwriting stays
+on the Boox. On btrfs the
 copy is a reflink: it takes no space until one side changes, and nothing done
 on the tablet reaches the original. ~/notes/_boox/shelf.tsv lists the shelf for
 the Boox app: copy, original, community, reading card, title, date added, the
@@ -180,7 +181,7 @@ def ignore_in_git() -> None:
         text = text.rstrip("\n") + "\n# PDFs copied for the Boox (notes-shelf): copies, not notes\n/*/boox/*.pdf\n"
         print(f"added /*/boox/*.pdf to {ns.tilde(gi)}")
     if not re.search(r"(?m)^/\*/boox/\*\.ink\.json$", text):
-        text = text.rstrip("\n") + "\n# what notes-ocr read from your ink, for programs (the .ink.norg sheet stays)\n/*/boox/*.ink.json\n"
+        text = text.rstrip("\n") + "\n# what notes-ocr read from your ink, for programs (it is in the reading card too)\n/*/boox/*.ink.json\n"
         print(f"added /*/boox/*.ink.json to {ns.tilde(gi)}")
     if not re.search(r"(?m)^/\*/boox/\*\.layout\.json$", text):
         text = text.rstrip("\n") + "\n# their layout, read by notes-ocr: made again from the PDF any time\n/*/boox/*.layout.json\n"
@@ -219,7 +220,7 @@ def find_card(pdf: Path) -> Path | None:
     want = {str(pdf), ns.tilde(pdf)}
     for f in sorted(ns.NOTES.rglob("*.norg")):
         if any(p.startswith(("_", ".")) or p == "boox" for p in f.relative_to(ns.NOTES).parts[:-1]):
-            continue  # the Boox's sheets name the same source, but aren't reading cards
+            continue  # the Boox's old sheets named the same source, but weren't reading cards
         meta = ns.read_meta(f)
         if meta.get("type", "reading") != "reading":
             continue  # a note of your own made from it names it too

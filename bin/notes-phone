@@ -17,7 +17,7 @@
 
 The Boox is the only device. It gets the PDFs on its shelf
 (~/notes/<project>/boox/*.pdf) and nothing else from the laptop; the laptop
-gets what it writes as text (sheets, data, review log, captures). Its
+gets what it writes as text (data, review log, captures). Its
 handwriting (ink, pen pages) lives in the Boox's notes/_ink, which the notes
 folder ignores; a second folder, "boox-ink", backs it up one way into
 ~/.local/share/boox-ink: outside ~/notes, not searched, not in git, never sent
@@ -55,11 +55,12 @@ STIGNORE = """// Syncthing ignore list for ~/notes (laptop side; written by note
 // to them, _boox/ (review log, state) and inbox/phone (captures). Everything else
 // stays on the laptop. Its handwriting stays on the Boox: ink folders and pen
 // pages are never taken in. What the laptop reads from that ink goes back only as
-// <slug>.ink.json, which the Boox offers to keep as text in place of the ink; the ink
-// sheet (<slug>.ink.norg) stays on the laptop. First match wins; each pattern covers
-// what is below it.
+// <slug>.ink.json, which the Boox offers to keep as text in place of the ink. Norg
+// next to the PDFs is neither sent nor taken in: each source's one note is its
+// reading card, written on the laptop (the app wrote a sheet there until 2026-12-13).
+// First match wins; each pattern covers what is below it.
 /*/boox/ink
-/*/boox/*.ink.norg
+/*/boox/*.norg
 /_boox/ink
 /inbox/phone/*.png
 !/*/boox

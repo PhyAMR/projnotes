@@ -1,4 +1,4 @@
-"""What the Boox wrote, read on the laptop: shelf, sheets, questions, review.
+"""What the Boox wrote, read on the laptop: shelf, notes, questions, review.
 
 Each shelved PDF lives in its project's ``boox/`` folder, with what the Boox
 wrote on it beside it. The laptop writes the PDFs and the shelf list, the Boox
@@ -9,9 +9,13 @@ laptop gets text only (``ink`` paths in the data point at files on the Boox).
 - ``<community>/boox/<slug>.pdf``: the shelf copy, written by ``notes-shelf``.
 - ``<community>/boox/<slug>.json``: the source as the app keeps it (pages,
   items, highlights, Before and After pages).
-- ``<community>/boox/<slug>.norg``: the same as a Norg sheet, for search and Neovim.
 - ``_boox/review.tsv``: one line per review attempt (date, question id,
   source, grade); the schedule is worked out from it.
+
+A source has one Norg file, its reading card (``<community>/readings/``). Its
+``* From the Boox`` section is written here from the app's data
+(``sync_cards``, lib/cards.py); the app wrote a sheet of its own
+(``<slug>.norg``) until 2026-12-13.
 
 What you write about a source on the laptop goes in laptop files: answers in
 your own words in its reading card (``* My answers``), and notes of your own
@@ -35,6 +39,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import cards
 import notesys as ns
 
 BOOX = ns.NOTES / "_boox"
@@ -180,17 +185,27 @@ class Source:
 
     @property
     def sheet(self) -> Path:
-        """Give the path of its Norg sheet.
+        """Give its one Norg file: its reading card, which holds what the Boox wrote.
 
         Returns
         -------
         Path
-            Next to its data, else ``~/notes/<community>/boox/<slug>.norg`` (it
-            may not exist yet).
+            The card, else where ``sync_cards`` makes it
+            (``<community>/readings/<title-slug>.norg``; it may not exist yet).
         """
-        if self.data and self.data.parent.name == "data" and self.data.parent.parent == BOOX:
-            return BOOX / "sources" / f"{self.slug}.norg"  # the old layout
-        return self.data.with_suffix(".norg") if self.data else ns.NOTES / self.community / "boox" / f"{self.slug}.norg"
+        card = card_of(self)
+        return card if card else ns.NOTES / self.community / "readings" / f"{ns.slugify(self.title, 8)}.norg"
+
+    @property
+    def pdf(self) -> Path:
+        """Give its shelf copy (it may be gone when it left the shelf).
+
+        Returns
+        -------
+        Path
+            ``<community>/boox/<slug>.pdf``; its layout and ink readings are next to it.
+        """
+        return ns.NOTES / self.community / "boox" / f"{self.slug}.pdf"
 
     @property
     def questions(self) -> list[Item]:
@@ -476,8 +491,11 @@ def problems() -> list[str]:
         if r["community"] not in coms:
             out.append(f"shelf: {r['shelf']} is in community '{r['community']}', which doesn't exist")
     for s in sources():
-        if s.synced and not s.sheet.exists():
-            out.append(f"boox: {s.slug} has data but no sheet ({ns.tilde(s.sheet)})")
+        if s.synced and not s.sheet.exists() and cards.boox_text(s.data, s.pdf).strip():
+            out.append(f"boox: {s.slug} has notes but no reading card yet ({ns.tilde(s.sheet)}; notes-boox sync makes it)")
+    for p in sorted(ns.NOTES.glob("*/boox/*.norg")):
+        out.append(f"boox: {ns.tilde(p)} is an old sheet: it belongs in its reading card "
+                   "(Syncthing should not take it in: notes-phone ignores)")
     if (BOOX / "data").is_dir() and any((BOOX / "data").glob("*.json")):
         out.append("boox: data in the old place (_boox/data); the app moves it into <project>/boox/ when it starts")
     if OLD_SHELF_TSV.exists():
@@ -566,8 +584,10 @@ def source_view(slug: str) -> dict:
     dict
         ``{"slug", "title", "community", "pdf", "original", "own", "pages",
         "last_page", "sheet", "ink_sheet", "card", "items": [...], "strokes":
-        {page: [[x, y, …]]}, "boxes": {page: {block: box}}}``; ``own`` lists the source's files in the search
-        index (the original, the sheets, the card, the project's page), and
+        {page: [[x, y, …]]}, "boxes": {page: {block: box}}}``; ``sheet`` is the
+        card too (its one note; ``ink_sheet`` is empty since 2026-12-13), ``own``
+        lists the source's files in the search index (the original, the card,
+        the project's page), and
         ``tags`` the card's. Each item has ``id, kind,
         page, y, block, heading, text, style, unsure, picture, crop, rects,
         status, due, next_review, known, parent, origin`` (``laptop`` for a
@@ -771,7 +791,6 @@ def source_view(slug: str) -> dict:
     for i in items:
         if i["page"] and i["block"] and not i.get("passage"):
             i["context"] = one_paragraph(texts.get((i["page"], i["block"]), ""))[:300]
-    ink_sheet = pdf.with_suffix(".ink.norg")
     card = card_of(src)
     said_here = answers(card) if card else {}
     for i in items:
@@ -781,12 +800,12 @@ def source_view(slug: str) -> dict:
     original = str(ns.expand(src.original)) if src.original else ""
     other = ns.read_meta(card).get("source", "") if card else ""   # a card may name another copy of the PDF
     com = ns.community_by_slug(src.community)
-    own = [str(f) for f in (original, src.sheet, ink_sheet, card or "", ns.expand(other) if other else "",
+    own = [str(f) for f in (original, card or "", ns.expand(other) if other else "",
                             com.file if com else "") if str(f)]   # the project's page lists it by title
     return dict(slug=slug, title=src.title, community=src.community, pdf=str(pdf) if pdf.exists() else "",
                 original=original, own=own, tags=ns.as_list(ns.read_meta(card).get("categories", "")) if card else [],
-                pages=src.pages, last_page=src.last_page, sheet=str(src.sheet) if src.sheet.exists() else "",
-                ink_sheet=str(ink_sheet) if ink_sheet.exists() else "", card=str(card or ""),
+                pages=src.pages, last_page=src.last_page, sheet=str(card or ""),   # its one note: the card
+                ink_sheet="", card=str(card or ""),
                 items=items, strokes={str(k): v for k, v in strokes.items()},
                 boxes={str(n): {str(b["k"]): b["box"] for b in bs} for n, bs in pages.items()})
 
@@ -847,7 +866,7 @@ def card_of(src: Source) -> Path | None:
     return None
 
 
-def make_card(src: Source) -> Path:
+def make_card(src: Source, why: str = "for an answer") -> Path:
     """Return the source's reading card, making it from the template when it has none.
 
     A new card is listed under ``Readings`` on the project's page, as
@@ -857,6 +876,8 @@ def make_card(src: Source) -> Path:
     ----------
     src : Source
         The source.
+    why : str
+        Why it was made, for the project's log.
 
     Returns
     -------
@@ -874,7 +895,7 @@ def make_card(src: Source) -> Path:
     pdf = ns.tilde(ns.expand(src.original)) if src.original else ""
     _write(card, ns.fill("reading", title=src.title, community=src.community, pdf=pdf, citekey=card.stem))
     ns.append_to_section(com.file, "Readings", f"- {{:readings/{card.stem}:}}[{src.title}]")
-    ns.log(com, f"reading card {{:readings/{card.stem}:}}[{src.title}], for an answer")
+    ns.log(com, f"reading card {{:readings/{card.stem}:}}[{src.title}], {why}")
     return card
 
 
@@ -1100,10 +1121,11 @@ def write_answer(slug: str, qid: str, text: str) -> Path:
     block += [f"   {line}".rstrip() for line in text.strip().splitlines()]
     lines = card.read_text().splitlines()
     start = next((i for i, line in enumerate(lines) if line.strip() == f"* {ANSWERS}"), None)
-    if start is None:
-        while lines and not lines[-1].strip():
-            lines.pop()
-        lines += ["", f"* {ANSWERS}", *block]
+    if start is None:   # yours: before the sections programs write (From the Boox, From your ink)
+        k = min((f[0] for h in cards.ORDER if (f := cards.find(lines, h))), default=len(lines))
+        while k > 0 and not lines[k - 1].strip():
+            k -= 1
+        lines[k:k] = ["", f"* {ANSWERS}", *block] + ([""] if k < len(lines) else [])
     else:
         end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("* ")), len(lines))
         at = next((i for i in range(start + 1, end) if lines[i].split()[:2] == ["#question", qid]), None)
@@ -1192,3 +1214,60 @@ def _write(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(text)
     tmp.replace(path)
+
+
+# ---------------------------------------------------------------- the reading cards
+
+def sync_cards(slug: str | None = None, dry: bool = False) -> list[tuple[Source, Path, str, str]]:
+    """Bring each source's reading card up to date with what the Boox and your ink say.
+
+    A source the Boox has written on gets a card when it has none (the
+    template, as ``make_card``). Its ``* From the Boox`` section is made from
+    the app's data and the PDF's layout; ``* From your ink`` from what
+    ``notes-ocr`` read (``<slug>.ink.json``), when that reading is there. Each
+    is written only when it changes (``cards.write``); your sections are never
+    touched.
+
+    Parameters
+    ----------
+    slug : str, optional
+        Only this source.
+    dry : bool
+        Say what would change, change nothing.
+
+    Returns
+    -------
+    list of tuple of (Source, Path, str, str)
+        What changed: the source, its card, the section (``card`` for a new
+        card) and what happened.
+    """
+    out = []
+    for src in sources():
+        if (slug and src.slug != slug) or not src.data or not src.data.exists():
+            continue                         # never opened on the Boox: nothing written on it yet
+        if src.pdf.with_suffix(".norg").exists():
+            continue                         # its old sheet is still there: not merged (notes-boox check says so)
+        boox_text = cards.boox_text(src.data, src.pdf)
+        ink = cards.ink_text(src.pdf)
+        if not boox_text.strip() and not (ink or "").strip():
+            continue
+        card = card_of(src)
+        if card is None:
+            if dry:
+                out.append((src, src.sheet, "card", "made"))
+                continue
+            try:
+                card = make_card(src, "for what you wrote on the Boox")
+            except ValueError as e:
+                out.append((src, src.sheet, "card", f"not made: {e}"))
+                continue
+            out.append((src, card, "card", "made"))
+        what = cards.write(card, cards.BOOX, cards.block(cards.BOOX, boox_text), dry)
+        if what:
+            out.append((src, card, cards.BOOX, what))
+        if ink is not None:   # None: no reading of its own yet; the card keeps what it has
+            what = cards.write(card, cards.INK, cards.block(cards.INK, ink, src.pdf.parent, card.parent), dry)
+            if what:
+                out.append((src, card, cards.INK, what))
+    return out
+

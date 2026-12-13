@@ -97,7 +97,7 @@ object Laptop {
         return changed
     }
 
-    /** Take the whole file into the sources it names; saves (data and sheet) those that changed and returns how many. */
+    /** Take the whole file into the sources it names; saves those that changed and returns how many. */
     fun take(tree: Tree): Int {
         val text = tree.readText(PATH) ?: return 0
         val o = runCatching { JSONObject(text) }.onFailure { Log.w(TAG, "could not read $PATH", it) }.getOrNull() ?: return 0
