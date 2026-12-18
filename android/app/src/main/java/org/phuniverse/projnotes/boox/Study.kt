@@ -15,10 +15,12 @@ import kotlin.random.Random
  * its PDF has left the shelf, what its data file remembers ([onShelf] false: its questions
  * still come up for review, only the PDF can't be opened). [shelf] is the PDF's path,
  * `<project>/boox/<slug>.pdf`; [label] the project's title ("PMLS: Physical Models of
- * Living Systems"), since the project pages stay on the laptop.
+ * Living Systems"), since the project pages stay on the laptop. [hidden]: `notes-shelf hide`
+ * keeps it off the Boox's screens (shelf, Today, Review) while every file of it stays.
  */
 data class ShelfEntry(val shelf: String, val original: String, val community: String, val card: String,
-                      val title: String, val added: String, val onShelf: Boolean = true, val label: String = "") {
+                      val title: String, val added: String, val onShelf: Boolean = true, val label: String = "",
+                      val hidden: Boolean = false) {
     /** The id of its sheet: the shelf file name without `.pdf`. */
     val slug get() = Tree.name(shelf).removeSuffix(".pdf")
     /** The folder its PDF, data, sheet and ink share: `<project>/boox`. */
@@ -32,7 +34,8 @@ object Shelf {
 
     fun load(tree: Tree): List<ShelfEntry> = (tree.readText(TSV) ?: "").lines()
         .filter { it.isNotBlank() && !it.startsWith("#") }
-        .map { (it.split('\t') + List(7) { "" }).let { f -> ShelfEntry(f[0], f[1], f[2], f[3], f[4], f[5], label = f[6]) } }
+        .map { (it.split('\t') + List(8) { "" }).let { f ->
+            ShelfEntry(f[0], f[1], f[2], f[3], f[4], f[5], label = f[6], hidden = f[7].trim() == "1") } }
 }
 
 /** What you wrote: typed text, or a pen page saved as a PNG (path from the notes folder). */
@@ -229,8 +232,10 @@ object Study {
     /**
      * Every source with something written on it or on the shelf: the shelf's, then those
      * whose PDF has left the shelf but whose data is still in a project's `boox/` folder.
+     * Sources hidden with `notes-shelf hide` are left out unless [withHidden]: their data is
+     * still theirs, so it doesn't come back as a source that left the shelf.
      */
-    fun all(tree: Tree): List<Source> {
+    fun all(tree: Tree, withHidden: Boolean = false): List<Source> {
         val shelf = Shelf.load(tree)
         val on = shelf.map { dataPath(it) }.toSet()
         val gone = boxes(tree).flatMap { box ->
@@ -239,7 +244,7 @@ object Study {
                 !it.name.endsWith(".ink.json") && "$box/${it.name}" !in on }
                 .mapNotNull { offShelf(tree, box, it.name.removeSuffix(".json")) }
         }
-        return (shelf + gone).map { load(tree, it) }
+        return (shelf.filter { withHidden || !it.hidden } + gone).map { load(tree, it) }
     }
 
     private var boxCache: Pair<Long, List<String>>? = null

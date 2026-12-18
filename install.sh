@@ -44,7 +44,7 @@ echo "Phone sync (Syncthing): notes-phone setup, then notes-phone pair with the 
 echo "Photo OCR: notes-phone ocr-setup installs OCRia-nano-1 (else Tesseract reads phone photos)"
 echo "PDF layout for the Boox (equations as LaTeX): notes-ocr setup (~3 GB), then it runs by itself"
 echo "Search by meaning, typos forgiven: notes-search setup (~150 MB), then notes-search WORDS or Super+Alt+N"
-echo "The desktop app, folio: desktop/bin/install (builds the package; pacman asks for sudo)"
+echo "The desktop app, Folio (notes-folio): desktop/bin/install (builds the package; pacman asks for sudo)"
 
 cat <<MSG
 

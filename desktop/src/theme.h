@@ -18,6 +18,7 @@ class Theme : public QObject {
     Q_PROPERTY(QString surface READ surface NOTIFY changed)
     Q_PROPERTY(QString foreground READ foreground NOTIFY changed)
     Q_PROPERTY(QString muted READ muted NOTIFY changed)
+    Q_PROPERTY(QString line READ line NOTIFY changed)
     Q_PROPERTY(QString selection READ selection NOTIFY changed)
     Q_PROPERTY(QStringList palette READ palette NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
@@ -33,6 +34,8 @@ public:
     QString surface() const { return m_colors.value("surface"); }
     QString foreground() const { return m_colors.value("foreground"); }
     QString muted() const { return m_colors.value("muted"); }
+    // For the maps' lines: the text colour, faded to 3:1 against the background.
+    QString line() const { return m_colors.value("line"); }
     QString selection() const { return m_colors.value("selection"); }
     QStringList palette() const { return m_palette; }
     int radius() const { return m_radius; }

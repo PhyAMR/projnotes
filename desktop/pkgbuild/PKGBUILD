@@ -1,4 +1,6 @@
-pkgname=folio
+# notes-folio, not folio: Omarchy's file manager is the folio package (and
+# /usr/bin/folio, folio.desktop, the folio icon), and it replaced this one once.
+pkgname=notes-folio
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Your notes in one window: search them, see how projects connect, file what arrives, follow the Boox'
@@ -16,8 +18,8 @@ build() {
 
 package() {
   cd "$startdir/.."
-  install -Dm755 build/folio "$pkgdir/usr/bin/folio"
+  install -Dm755 build/notes-folio "$pkgdir/usr/bin/notes-folio"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 "$startdir/folio.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/folio.svg"
-  install -Dm644 "$startdir/folio.desktop" "$pkgdir/usr/share/applications/folio.desktop"
+  install -Dm644 "$startdir/notes-folio.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/notes-folio.svg"
+  install -Dm644 "$startdir/notes-folio.desktop" "$pkgdir/usr/share/applications/notes-folio.desktop"
 }

@@ -31,8 +31,10 @@ Notes still open in Neovim and PDFs in your viewer when you want them.
 ~/code/projnotes/desktop/bin/install    # builds, then makepkg -fsi (asks for sudo)
 ```
 
-It then appears in the app launcher (`Super + Space`). `folio reading`,
-`folio search` or `folio map` open on that page, for a key binding. The PDF
+It then appears in the app launcher (`Super + Space`) as Folio. The
+command is `notes-folio`, since Omarchy's file manager is `folio`:
+`notes-folio reading`, `notes-folio search` or `notes-folio map` open on that
+page, for a key binding. The PDF
 is drawn by Qt's PDF module (qt6-webengine).
 
 Folio is a front end: the notes system's commands do the work, so they must
@@ -46,7 +48,7 @@ be installed (`~/code/projnotes/install.sh`) and the search set up
 | learning (Reading) | `notes-search` with `exclude` or `path`, `notes-boox answer`, `notes-boox note` | the closest passages in your other files, the source's own passages for a question; answers go in the reading card, notes in the project |
 | Search | `notes-search` (its socket, else the command) | files by meaning and words, each with its best passages |
 | Map | `notes-map --app-json` | one dot per project, sized by its files; a line where two projects share tags |
-| a project's map | `notes-map --app-json --community SLUG` | its topics, laid out by how often they share a file, and each file among its topics |
+| a project's map | `notes-map --app-json --community SLUG` | its topics, laid out by how often they share a file, a line where two share files, and each file among its topics |
 | filing (Today, F) | `notes-file --json`, then `--file`, `--trash`, `--later` | Downloads PDFs, inbox notes, Boox captures |
 
 ## Keys
@@ -113,16 +115,20 @@ Plain keys (`1`, `?`, `Q`) are typing while a text field has the cursor.
   links.
 - A project's own map puts its 24 most used tags on the page as topics, and
   each file in the middle of the topics it carries, so files on one subject
-  gather. Choosing a file draws lines to its closest files (most tags in
-  common, and its links); choosing a topic lights its files. Files without
-  any of those tags wait on the outer ring.
+  gather. A line joins two topics that share files, thicker for more (each
+  topic keeps its three strongest), and a link written in a file joins it to
+  what it links to. Choosing a file draws lines to its closest files (most
+  tags in common, and its links); choosing a topic lights its files and its
+  lines. Files without any of those tags wait on the outer ring.
+- The maps' lines are the text colour faded until it stands 3:1 against the
+  background, whatever the theme: a theme's muted colour is often too faint.
 - The window follows the Omarchy theme live, its background and text colours
   as well as its accent, and Hyprland's rounding.
 
 ## Development
 
 ```sh
-bin/build && build/folio    # run it from the tree
+bin/build && build/notes-folio    # run it from the tree
 bin/test                    # the backend against a fake search server and fake commands
 ```
 

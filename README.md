@@ -185,6 +185,8 @@ write on it comes back next to it as text:
 notes-shelf add ~/Master/3sem/PMLS/books/may-1973.pdf   # its community is found from the path
 notes-shelf list
 notes-shelf sync                                        # refresh changed copies, follow moved originals
+notes-shelf hide lcpb                                   # off the Boox's screens (a project or PDFs); nothing deleted
+notes-shelf unhide lcpb                                 # back on the Boox
 ```
 
 ```text
@@ -315,7 +317,8 @@ typed in plain text, read from your handwriting in italic, questions in bold),
 Search as you type, and a calm Map of the projects and the tags they share. It asks the commands below for their data
 (`notes-search`, `notes-map --app-json`, `notes-file --json`, `notes-boox --json`)
 and opens notes with `notes-open`, so the rules stay here. Install it with
-`desktop/bin/install` (needs sudo, for pacman).
+`desktop/bin/install` (needs sudo, for pacman); it runs as `notes-folio`, as
+`folio` is Omarchy's file manager.
 
 ## Search (notes-search)
 
@@ -490,6 +493,7 @@ o.bind("SUPER + ALT + SHIFT + N", "Inbox note from selection", "projnotes-captur
 o.bind("SUPER + ALT + N", "Search notes", "projnotes-search")
 o.bind("SUPER + ALT + H", "Search guides", "projnotes-search '+guide '")
 o.bind("SUPER + ALT + O", "Open note for focused PDF", "projnotes-capture open-active")
+o.bind("SUPER + ALT + M", "Notes map", { launch = "notes-folio map" })   -- Folio on its Map page
 -- and float the window:
 o.window("org.phuniverse.projnotes", { float = true, center = true, size = { 1440, 900 } })
 ```
@@ -510,7 +514,7 @@ notes-file --file <path> --community <slug> [--kind K] [--tags "a, b"] [--card] 
 notes-file --suggest <path> | --auto | --undo <path> | --documents <path>   guesses, auto-filing, Documents
 notes-communities [--list | --tags | --for <path>]  write ~/notes/index.norg; communities; tags; owner
 notes-map [--open] [--no-scan]               build ~/notes/_map/map.html
-notes-shelf add PDF… | rm | list | sync      PDFs for the Boox, copied into <project>/boox/
+notes-shelf add PDF… | rm | hide | unhide | list | sync   PDFs for the Boox, copied into <project>/boox/
 pdf-keywords [file.pdf ...]                  keywords written in PDFs (cache, or these files)
 notes-tag auto [--dry]                       first pass: tag files that have no tags of yours
 notes-tag review [community]                 your pass: keep / edit each file's tags
@@ -526,7 +530,7 @@ notes-boox ask | answer | note SLUG …         a question for the Boox, an answ
 notes-ocr [setup | all | run PDF | show SLUG [PAGE]]   read shelf PDFs: layout, text, equations
 notes-search WORDS… [--in C] [--pdf|--notes] | setup | index | status   search by meaning and words
 notes-open FILE [--line N | --page N]        a note in the projnotes Neovim, a PDF in the viewer
-folio [map | inbox | boox]                   the desktop app (desktop/)
+notes-folio [map | inbox | boox]             the desktop app, Folio (desktop/)
 project new | adopt | delete | promote | validate | archive | dormant   (legacy)
 journal-today                                today's journal (unsaved until you write it)
 journal-draft [date]                         a day's entry as it starts (template + carried tasks)

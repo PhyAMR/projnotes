@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """notes-shelf: the PDFs you read on the Boox, kept in each project's boox/ folder.
 
-  notes-shelf add PDF... [--community SLUG]   put PDFs on the shelf
+  notes-shelf add PDF... [--community SLUG]   put PDFs on the shelf (SLUG: a project's folder
+                                              or short name, any case: lcpb, LCPB)
   notes-shelf rm PDF...                       take them off (the original stays)
+  notes-shelf hide PROJECT|PDF...             keep them off the Boox's screens; nothing is deleted
+  notes-shelf unhide PROJECT|PDF...           show them on the Boox again
   notes-shelf list                            what is on the shelf
   notes-shelf sync                            refresh copies whose original changed,
                                               follow originals that moved
@@ -25,6 +28,12 @@ renamed, `sync` finds it again by its content (same size, same SHA-256 as the
 shelf copy) and points the entry and the reading card's `source:` at the new
 path. When it can't, the entry and its copy stay, so the Boox keeps the source
 and its questions; only `rm` takes a source off the shelf.
+
+`hide` is for a project you are done reading on the Boox (or one PDF of it): the
+entry stays on the shelf marked hidden, and the copy, its layout, the Boox's data
+and the reading card all stay, on both sides. The Boox app leaves hidden sources
+out of the shelf, Today and Review; the laptop's tools (notes-boox, search, folio)
+still see them. `unhide` brings them back as they were.
 """
 from __future__ import annotations
 
@@ -47,7 +56,8 @@ OLD_DATA = ns.NOTES / "_boox" / "data"
 SEARCH = [ns.HOME / d for d in ("Master", "Work", "code", "Documents")] + [ns.DOWNLOADS, ns.NOTES]
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "_shelf", "_boox", "boox", ".stversions",
              ".claude", "_site", "_freeze", "build"}
-FIELDS = ["shelf", "original", "community", "card", "title", "added", "label"]  # label: the community's title
+# label: the community's title; hidden: "1" when the Boox leaves it out (notes-shelf hide)
+FIELDS = ["shelf", "original", "community", "card", "title", "added", "label", "hidden"]
 HEADER = "# " + "\t".join(FIELDS) + "   (written by notes-shelf; read by the Boox app)\n"
 
 
@@ -168,7 +178,7 @@ def save(rows: list[dict[str, str]]) -> None:
         r["label"] = titles.get(r["community"], r.get("label") or r["community"])
     rows = sorted(rows, key=lambda r: (r["community"], r["title"].lower()))
     tmp = TSV.with_suffix(".tmp")
-    tmp.write_text(HEADER + "".join("\t".join(r[f].replace("\t", " ") for f in FIELDS) + "\n" for r in rows))
+    tmp.write_text(HEADER + "".join("\t".join(r.get(f, "").replace("\t", " ") for f in FIELDS) + "\n" for r in rows))
     tmp.replace(TSV)
 
 
@@ -398,6 +408,31 @@ def repoint_card(card: Path, old: str, new: Path) -> bool:
     return True
 
 
+def project(name: str, coms: list | None = None) -> str | None:
+    """Give the project a name means, by its folder name or short name, in any case.
+
+    The Boox's storage ignores case: ~/notes/LCPB/boox next to lcpb/boox is one
+    folder there, and Syncthing won't send it (2026-12-14), so a project is always
+    named by its own folder.
+
+    Parameters
+    ----------
+    name : str
+        ``lcpb``, ``LCPB``, ...
+    coms : list, optional
+        The communities, when already read.
+
+    Returns
+    -------
+    str or None
+        The project's folder name, or None when no project has that name.
+    """
+    for h in coms if coms is not None else ns.communities():
+        if name.lower() in (h.slug.lower(), h.short.lower()):
+            return h.slug
+    return None
+
+
 def add(paths: list[str], community: str | None) -> None:
     """Put PDFs on the shelf.
 
@@ -410,6 +445,9 @@ def add(paths: list[str], community: str | None) -> None:
     """
     rows = load()
     coms = ns.communities()
+    if community:
+        community = project(community, coms) or sys.exit(
+            f"no project {community!r}; one of: {', '.join(h.slug for h in coms)}")
     for arg in paths:
         pdf = Path(arg).expanduser().resolve()
         if not pdf.is_file() or pdf.suffix.lower() != ".pdf":
@@ -463,6 +501,36 @@ def rm(paths: list[str]) -> None:
     save(rows)
 
 
+def hide(targets: list[str], hidden: bool) -> None:
+    """Mark shelf entries hidden from the Boox, or shown again; nothing is deleted.
+
+    Parameters
+    ----------
+    targets : list of str
+        Projects (folder or short name, any case), originals or shelf copies.
+    hidden : bool
+        True to hide, False to show again.
+    """
+    rows = load()
+    coms = ns.communities()
+    for arg in targets:
+        com = project(arg, coms)
+        if com:
+            hit = [r for r in rows if r["community"] == com]
+        else:
+            p = Path(arg).expanduser().resolve()
+            hit = [r for r in rows if ns.expand(r["original"]) == p or (ns.NOTES / r["shelf"]).resolve() == p]
+        if not hit:
+            print(f"nothing on the shelf for {arg}", file=sys.stderr)
+            continue
+        for r in hit:
+            changed = (r.get("hidden") == "1") != hidden
+            r["hidden"] = "1" if hidden else ""
+            state = ("hidden from the Boox" if hidden else "shown on the Boox") + ("" if changed else " already")
+            print(f"{r['community']:<14} {r['title'][:60]:<60} {state}")
+    save(rows)
+
+
 def sync() -> None:
     """Refresh changed copies, follow moved originals, relink reading cards."""
     rows = load()
@@ -499,7 +567,8 @@ def show() -> None:
         return
     for r in rows:
         gone = "" if ns.expand(r["original"]).exists() else "   (original gone: notes-shelf sync)"
-        print(f"{r['community']:<14} {r['title'][:60]:<60} {r['original']}{gone}")
+        hidden = "   (hidden from the Boox)" if r.get("hidden") == "1" else ""
+        print(f"{r['community']:<14} {r['title'][:60]:<60} {r['original']}{gone}{hidden}")
 
 
 def main() -> None:
@@ -511,6 +580,9 @@ def main() -> None:
     a.add_argument("--community")
     r = sub.add_parser("rm")
     r.add_argument("pdf", nargs="+")
+    for name in ("hide", "unhide"):
+        h = sub.add_parser(name)
+        h.add_argument("target", nargs="+", metavar="PROJECT|PDF")
     sub.add_parser("list")
     sub.add_parser("sync")
     args = ap.parse_args()
@@ -518,6 +590,8 @@ def main() -> None:
         add(args.pdf, args.community)
     elif args.cmd == "rm":
         rm(args.pdf)
+    elif args.cmd in ("hide", "unhide"):
+        hide(args.target, args.cmd == "hide")
     elif args.cmd == "sync":
         sync()
     else:

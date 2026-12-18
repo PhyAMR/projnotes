@@ -49,7 +49,7 @@ REVIEW_TSV = BOOX / "review.tsv"
 LAPTOP_JSON = BOOX / "laptop.json"    # questions and answers written on the laptop, for the Boox
 # handwriting that must not be on the laptop (the Boox keeps it)
 INK_GLOBS = ("_ink", "*/boox/ink", "_boox/ink", "inbox/phone/boox-*.png")
-SHELF_FIELDS = ["shelf", "original", "community", "card", "title", "added", "label"]
+SHELF_FIELDS = ["shelf", "original", "community", "card", "title", "added", "label", "hidden"]
 LADDER = (1, 3, 7, 16, 35, 75)   # days, as Review.LADDER in Study.kt
 PER_DAY = 20                     # the app's daily review cap
 

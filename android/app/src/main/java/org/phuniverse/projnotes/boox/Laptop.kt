@@ -103,7 +103,7 @@ object Laptop {
         val o = runCatching { JSONObject(text) }.onFailure { Log.w(TAG, "could not read $PATH", it) }.getOrNull() ?: return 0
         if (o.optInt("version", 1) != 1) { Log.w(TAG, "$PATH: unknown version ${o.optInt("version")}"); return 0 }
         val parts = o.optJSONObject("sources") ?: return 0
-        val sources = Study.all(tree).associateBy { it.slug }
+        val sources = Study.all(tree, withHidden = true).associateBy { it.slug }  // hidden ones still take them in
         var n = 0
         for (slug in parts.keys()) {
             val part = parts.optJSONObject(slug) ?: continue

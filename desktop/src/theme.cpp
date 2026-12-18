@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -20,6 +21,30 @@ const QHash<QString, QString> fallbacks{
 };
 const QStringList paletteNames{"blue", "green", "magenta", "yellow", "cyan", "red"};
 const QStringList paletteFallback{"#7aa2f7", "#9ece6a", "#bb9af7", "#e0af68", "#7dcfff", "#f7768e"};
+
+// WCAG relative luminance and contrast ratio.
+double luminance(const QColor &c) {
+    auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
+    return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
+}
+double contrast(const QColor &a, const QColor &b) {
+    const double x = luminance(a), y = luminance(b);
+    return (std::max(x, y) + .05) / (std::min(x, y) + .05);
+}
+
+// The text colour mixed into the background just enough to stand 3:1 against
+// it (WCAG's figure for lines and shapes): quieter than text, but it shows.
+// A theme's muted colour is often fainter than that.
+QString lineColour(const QColor &fg, const QColor &bg) {
+    for (double t = .3; t < 1; t += .05) {
+        const QColor c = QColor::fromRgbF(bg.redF() + t * (fg.redF() - bg.redF()),
+                                          bg.greenF() + t * (fg.greenF() - bg.greenF()),
+                                          bg.blueF() + t * (fg.blueF() - bg.blueF()));
+        if (contrast(c, bg) >= 3)
+            return c.name();
+    }
+    return fg.name();
+}
 }
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
@@ -93,10 +118,7 @@ QString Theme::readAccent(const QString &path) {
 
 // Black or white, whichever reads on the accent (WCAG relative luminance).
 QString Theme::accentForeground() const {
-    const QColor c(accent());
-    auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
-    const double luminance = .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
-    return luminance > .179 ? "black" : "white";
+    return luminance(QColor(accent())) > .179 ? "black" : "white";
 }
 
 void Theme::reload() {
@@ -127,6 +149,7 @@ void Theme::reload() {
     const QColor bg(colors.value("background"));
     colors.insert("surface", read.value("dark_background",
                                         (bg.lightness() < 128 ? bg.lighter(135) : bg.darker(108)).name()));
+    colors.insert("line", lineColour(QColor(colors.value("foreground")), bg));
     QStringList palette;
     for (int i = 0; i < paletteNames.size(); ++i)
         palette << read.value(paletteNames[i], paletteFallback[i]);

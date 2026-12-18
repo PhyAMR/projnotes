@@ -66,7 +66,15 @@ class PageView(ctx: Context, val base: Float) : View(ctx) {
         starts.add(0)
         val h = height - 2 * pad
         var top = 0
-        for (line in 0 until l.lineCount) {
+        // Trailing space (a gap after the last group) never starts a page of its own:
+        // the shelf showed an empty last page when its closing gap just didn't fit.
+        val sp = text as? Spanned
+        val last = (l.lineCount - 1 downTo 0).firstOrNull { line ->
+            val a = l.getLineStart(line)
+            val b = l.getLineEnd(line)
+            text.subSequence(a, b).isNotBlank() || (sp?.getSpans(a, b, RuleSpan::class.java)?.isNotEmpty() ?: false)
+        } ?: 0
+        for (line in 0..last) {
             if (l.getLineBottom(line) - top > h && line > starts.last()) {
                 starts.add(line)
                 top = l.getLineTop(line)

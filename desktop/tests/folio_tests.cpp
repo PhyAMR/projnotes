@@ -326,6 +326,14 @@ esac)").arg(dir.path()));
         QCOMPARE(theme.palette().first(), QString("#798186"));
         QVERIFY(theme.dark());   // no mode line: the dark background decides
         QVERIFY(theme.surface() != theme.background());
+        // the maps' lines: between the background and the text, and they show (3:1)
+        const QColor line(theme.line()), bg(theme.background()), fg(theme.foreground());
+        QVERIFY(line.lightness() > bg.lightness() && line.lightness() < fg.lightness());
+        auto lum = [](const QColor &c) {
+            auto l = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
+            return .2126 * l(c.redF()) + .7152 * l(c.greenF()) + .0722 * l(c.blueF());
+        };
+        QVERIFY((lum(line) + .05) / (lum(bg) + .05) >= 3);
     }
 
     void themeFollowsHyprlandRounding()

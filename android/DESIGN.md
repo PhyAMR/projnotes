@@ -183,6 +183,10 @@ progress (pages visited), open questions and due reviews for each. **You:** choo
 read. A source whose PDF has left the shelf keeps what was written on it: its data stays
 next to where the PDF was, its questions still come up in Today and Review (marked *not on
 the shelf*), and the shelf lists it under *No longer on the shelf*, opening its sheet.
+A source hidden on the laptop (`notes-shelf hide PROJECT|PDF`, built 2026-12-15) is left out
+of the shelf, Today and Review, though its PDF, data and ink stay on the Boox and the laptop
+still sees it; questions the laptop asks on it are still taken in. `notes-shelf unhide`
+brings it back as it was. LCPB was the first project hidden this way.
 **Limits:** only shelved sources open in the reader. The notes reader (home, project
 pages, reading cards, inbox) and the planned tag view were dropped on 2026-12-07: the Boox
 has only its PDFs, and notes are read and written on the laptop.
@@ -533,7 +537,7 @@ take no extra space until one side changes.
 **Layout.**
 
 ```text
-~/notes/_boox/shelf.tsv                     laptop: shelf path, original, project, card, title, date, label
+~/notes/_boox/shelf.tsv                     laptop: shelf path, original, project, card, title, date, label, hidden
 ~/notes/<project>/boox/<slug>.pdf           laptop: a reflink copy of the source
 ~/notes/<project>/boox/<slug>.json          Boox: the source's data (highlights, notes, questions, pages)
 ~/notes/<project>/boox/<slug>.norg          Boox: its sheet, text only (notes, questions, answers, by page)

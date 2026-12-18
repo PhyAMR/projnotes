@@ -2,9 +2,9 @@
 Type=Application
 Name=Folio
 Comment=Search your notes, see how projects connect, file what arrives, follow the Boox
-Exec=folio %U
-Icon=folio
+Exec=notes-folio %U
+Icon=notes-folio
 Terminal=false
 Categories=Office;Education;
 Keywords=notes;search;map;inbox;boox;
-StartupWMClass=folio
+StartupWMClass=notes-folio

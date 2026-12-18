@@ -14,13 +14,14 @@
 
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
-    app.setApplicationName("folio");
+    app.setApplicationName("notes-folio");
     app.setApplicationVersion("0.1.0");
 
-    // Matches the window to folio.desktop, so the compositor (Wayland app_id)
-    // and the launcher pick up the installed icon.
-    app.setDesktopFileName("folio");
-    app.setWindowIcon(QIcon::fromTheme("folio"));
+    // Matches the window to notes-folio.desktop, so the compositor (Wayland
+    // app_id) and the launcher pick up the installed icon. Not "folio": that
+    // is Omarchy's file manager, its icon, and its window rules.
+    app.setDesktopFileName("notes-folio");
+    app.setWindowIcon(QIcon::fromTheme("notes-folio"));
 
     QQuickStyle::setStyle("Material");
 
@@ -32,7 +33,7 @@ int main(int argc, char *argv[]) {
     Theme theme;
     Backend backend;
 
-    // `folio reading` (or search, map) opens on that page, for a key binding;
+    // `notes-folio reading` (or search, map) opens on that page, for a key binding;
     // the old names still work (inbox is on Today, the Boox's page is Reading).
     const QStringList pages{"today", "reading", "search", "map"};
     QString first = app.arguments().size() > 1 ? app.arguments().at(1) : QString();

@@ -4,9 +4,11 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // One project's own map (notes-map --app-json --community): its topics as
-// labels, laid out by how often they share a file, and each file among the
-// topics it carries. Choosing a file draws lines to its closest files
-// (shared tags, links); choosing a topic lights its files.
+// labels, laid out by how often they share a file, a line between two topics
+// that share files (thicker for more), and each file among the topics it
+// carries. Links written in the files are drawn too. Choosing a file draws
+// lines to its closest files (shared tags, links); choosing a topic lights
+// its files and its lines.
 Item {
     id: cmap
     property string slug: ""
@@ -17,6 +19,24 @@ Item {
     readonly property var files: d.files || []
     readonly property var topics: d.topics || []
     readonly property int maxTopic: Math.max(1, ...topics.map(t => t.n))
+    readonly property var topicAt: {
+        const m = {}
+        for (const t of topics) m[t.tag] = t
+        return m
+    }
+    // Topics that share files: each keeps its three strongest, so the map
+    // stays readable (notes-map lays them out with all of them).
+    readonly property var topicLinks: {
+        const all = (d.topic_links || []).filter(l => topicAt[l.a] && topicAt[l.b])
+        const keep = new Set()
+        for (const t of topics)
+            all.filter(l => l.a === t.tag || l.b === t.tag).sort((x, y) => y.w - x.w).slice(0, 3)
+               .forEach(l => keep.add(l))
+        return all.filter(l => keep.has(l))
+    }
+    readonly property real maxLink: Math.max(1, ...topicLinks.map(l => l.w))
+    // Links written in the files (a hub to its readings, a note to its PDF).
+    readonly property var fileLinks: (d.links || []).filter(l => l[0] < files.length && l[1] < files.length)
     property int selected: -1
     property string tag: ""
     readonly property var sel: selected >= 0 && selected < files.length ? files[selected] : null
@@ -50,7 +70,10 @@ Item {
 
     onSlugChanged: { selected = -1; tag = ""; if (slug !== "") backend.loadCommunity(slug) }
     onSelectedChanged: lines.requestPaint()
+    onTagChanged: lines.requestPaint()
     onFilesChanged: lines.requestPaint()
+    onTopicLinksChanged: lines.requestPaint()
+    Connections { target: theme; function onChanged() { lines.requestPaint() } }
 
     Shortcut { sequences: ["Backspace"]; enabled: cmap.visible && !win.typing; onActivated: cmap.back() }
     Shortcut { sequence: "Escape"; enabled: cmap.visible && !win.typing
@@ -77,9 +100,32 @@ Item {
                 onPaint: {
                     const ctx = getContext("2d")
                     ctx.reset()
+                    const line = (ax, ay, bx, by) => {
+                        ctx.beginPath()
+                        ctx.moveTo(ax * width, ay * height)
+                        ctx.lineTo(bx * width, by * height)
+                        ctx.stroke()
+                    }
+                    // Topics that share files; a chosen topic's in the accent.
+                    for (const l of cmap.topicLinks) {
+                        const a = cmap.topicAt[l.a], b = cmap.topicAt[l.b]
+                        const on = cmap.tag !== "" && (l.a === cmap.tag || l.b === cmap.tag)
+                        ctx.strokeStyle = on ? theme.accent : theme.line
+                        ctx.globalAlpha = on ? 1 : cmap.selected >= 0 || cmap.tag !== "" ? 0.15 : 1
+                        ctx.lineWidth = 1 + 3 * l.w / cmap.maxLink
+                        line(a.x, a.y, b.x, b.y)
+                    }
+                    // Links written in the files.
+                    ctx.strokeStyle = theme.line
+                    ctx.lineWidth = 1
+                    for (const l of cmap.fileLinks) {
+                        const a = cmap.files[l[0]], b = cmap.files[l[1]]
+                        ctx.globalAlpha = cmap.selected >= 0 || cmap.tag !== "" ? 0.15 : 1
+                        line(a.x, a.y, b.x, b.y)
+                    }
                     if (!cmap.sel) return
                     ctx.strokeStyle = theme.accent
-                    ctx.globalAlpha = 0.7
+                    ctx.globalAlpha = 0.9
                     for (const r of cmap.related) {
                         const f = cmap.files[r.i]
                         ctx.lineWidth = 1 + 2 * Math.min(1, r.score)
@@ -162,7 +208,7 @@ Item {
                     }
                 }
                 Label {
-                    text: qsTr("outer ring: no topic yet · Backspace: all projects")
+                    text: qsTr("line: topics that share files · outer ring: no topic yet · Backspace: all projects")
                     color: theme.muted
                     font.pixelSize: 12
                 }

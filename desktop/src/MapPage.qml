@@ -61,6 +61,7 @@ Item {
     onHoveredChanged: lines.requestPaint()
     onTagChanged: lines.requestPaint()
     onLinksChanged: lines.requestPaint()
+    Connections { target: theme; function onChanged() { lines.requestPaint() } }
 
     readonly property bool overview: page.visible && page.opened === "" && !win.typing
     Shortcut { sequence: "A"; enabled: page.overview; onActivated: page.showArchived = !page.showArchived }
@@ -105,8 +106,9 @@ Item {
                         const focus = page.selected || page.hovered
                         const strong = focus !== "" && (l.a === focus || l.b === focus)
                         const dim = (focus !== "" && !strong) || page.tag !== ""
-                        ctx.strokeStyle = strong ? theme.accent : theme.muted
-                        ctx.globalAlpha = strong ? 0.9 : dim ? 0.08 : 0.32
+                        // theme.line, not muted: a theme's muted is often too faint to see
+                        ctx.strokeStyle = strong ? theme.accent : theme.line
+                        ctx.globalAlpha = strong ? 1 : dim ? 0.12 : 1
                         ctx.lineWidth = 1 + 4 * l.w / page.maxWeight
                         ctx.beginPath()
                         ctx.moveTo(a.x * width, a.y * height)
@@ -145,6 +147,8 @@ Item {
                         font.pixelSize: page.selected === node.modelData.id ? 13 : 12
                         font.weight: page.selected === node.modelData.id ? Font.DemiBold : Font.Normal
                         color: theme.foreground
+                        style: Text.Outline   // the lines pass under the name, not through it
+                        styleColor: theme.background
                     }
                     MouseArea {
                         anchors.fill: parent
